@@ -29,11 +29,8 @@ func (names loginNames) display(m member) (string, string) {
 	if len(names) == 0 {
 		return name, context
 	}
-	if alias := names[m.id()]; alias != "" && alias != name {
-		if context != "" {
-			name += " · " + context
-		}
-		return alias, name
+	if alias := names[m.id()]; alias != "" {
+		return alias, context
 	}
 	return name, context
 }

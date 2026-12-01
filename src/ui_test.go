@@ -162,8 +162,8 @@ func TestLoginNamesPreserveIdentityAndConcurrentEdits(t *testing.T) {
 		t.Fatal("a stale editor overwrote another rename")
 	}
 	names, err := newStorage(a.root).loginNames()
-	if err != nil || names.item(user).plain() != "work (alice · github.com)" || names.item(project).plain() != "cloud (alice)" {
-		t.Fatal("names lost their original login identities", names, err)
+	if err != nil || names.item(user).plain() != "work" || names.item(project).plain() != "cloud" {
+		t.Fatal("unexpected login labels", names, err)
 	}
 	if err := a.renameLogin(user, "work", "alice"); err != nil {
 		t.Fatal(err)
