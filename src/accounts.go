@@ -82,8 +82,8 @@ func (m member) display() (string, string) {
 }
 
 // Item shows the account name, with its context when that tells logins apart.
-func (m member) item() uiLine {
-	name, context := m.display()
+func (names loginNames) item(m member) uiLine {
+	name, context := names.display(m)
 	if context = strings.TrimPrefix(context, "https://"); context == "" || context == "github.com" {
 		return uiLine{{name, ""}}
 	}
@@ -386,6 +386,10 @@ func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'")
 // adds selectors for agents and fails when an account needs attention.
 // Overview without a session checks every connected login.
 func (a *app) describe(name string, context bool) error {
+	aliases, err := newStorage(a.root).loginNames()
+	if err != nil {
+		return err
+	}
 	s := a.session
 	if name != "" {
 		found, err := a.findSession(name)
@@ -404,7 +408,7 @@ func (a *app) describe(name string, context bool) error {
 				rows = append(rows, account{member: member{Service: service}, State: failed[service]})
 			}
 		}
-		a.printAccounts(rows)
+		a.printAccounts(rows, aliases)
 		return attention(rows)
 	}
 	if len(s.Accounts) == 0 && context {
@@ -419,13 +423,16 @@ func (a *app) describe(name string, context bool) error {
 	fmt.Fprintln(a.out, "session:", s.Name)
 	fmt.Fprintln(a.out, "repositories:", strings.Join(s.Repositories, ", "))
 	if !context {
-		a.printAccounts(rows)
+		a.printAccounts(rows, aliases)
 		return attention(rows)
 	}
 	fmt.Fprintln(a.out, "\nScope: selected accounts and repositories only. Verify identity before actions.\nUse commander exec --account SELECTOR -- TOOL ARGS when a service has several accounts.\nEach command gets isolated login state. Never switch a global active account.\nSelections grant no permission to change resources or send messages.")
 	for _, r := range rows {
 		selector := r.ref()
 		fmt.Fprintf(a.out, "\n%s: %s\nselector: %s\n", r.Service, jsonKey(r.Account), quote(selector))
+		if name := aliases[r.id()]; name != "" {
+			fmt.Fprintf(a.out, "login name: %s\n", jsonKey(name))
+		}
 		if r.Context != "" {
 			fmt.Fprintf(a.out, "context: %s\n", jsonKey(r.Context))
 		}
@@ -450,14 +457,14 @@ func attention(rows []account) error {
 	return nil
 }
 
-func (a *app) printAccounts(rows []account) {
+func (a *app) printAccounts(rows []account, aliases loginNames) {
 	width := 0
 	if a.terminal() {
 		width, _ = a.dimensions()
 		width = max(1, width-2)
 	}
 	fmt.Fprintln(a.out)
-	for _, line := range accountLines(rows, width) {
+	for _, line := range accountLines(rows, width, aliases) {
 		if width > 0 {
 			fmt.Fprintln(a.out, a.renderLine(line, width))
 		} else {

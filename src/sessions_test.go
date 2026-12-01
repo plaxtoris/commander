@@ -302,7 +302,7 @@ func TestInteractiveRepositoriesFromOrganizations(t *testing.T) {
 		t.Fatal("showed an invalid owner or a token")
 	}
 	// alice, alice/*, acme/*, alice/tool: tick acme/* and untick alice/tool.
-	ui.send(t, "\x1b[B\x1b[B ")
+	ui.send(t, "\x1b[B\x1b[Br ")
 	ui.wait(t, "[x] acme/*")
 	ui.send(t, "\x1b[B ")
 	ui.wait(t, "[ ] alice/tool")

@@ -27,7 +27,8 @@ chmod +x commander && ./commander
     github         alice
     repositories   acme/*
 
-  [enter] start  [e] edit  [d] delete  [x] export  [i] import  [q] quit
+  [enter] start  [e] edit  [r] rename session  [d] delete  [c] check
+  [x] export  [i] import  [q] quit
 ```
 
 - **Start.** One agent account opens directly. With several, pick the login
@@ -40,11 +41,15 @@ chmod +x commander && ./commander
   auto mode under root, where its CLI rejects bypass permissions.
 - **Edit.** Connect more accounts or change the scope. Choose a GitHub login
   per repository or organization when several can reach it. Changes save
-  immediately. Press `r` in the editor to rename the session.
+  immediately.
+- **Rename.** On the home screen, highlight a session and press `r` to rename it.
+  In the account list, highlight a login and press `r` to edit its display name
+  across all sessions. The account selector still works with its original value.
+  Press enter to save or escape to cancel.
 - **Startup.** Each normal launch checks for a Commander release in the background.
   Open windows share concurrent checks and check again hourly. A verified download
-  shows `update ready  [r] restart` below the build time on the home screen.
-  Press `r` to restart this window, or let the next normal launch apply the
+  shows `update ready  [u] restart` below the build time on the home screen.
+  Press `u` to restart this window, or let the next normal launch apply the
   update. Downloads continue after the menu closes. Open chats keep running.
   The build date and time use Berlin time. Installed tools are checked hourly.
   Use `commander update` to check and apply a release immediately.

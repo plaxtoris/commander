@@ -67,6 +67,7 @@ type profileArchive struct {
 	// Keep reading archives created before shared agent settings.
 	Memory        *string       `json:"memory,omitempty"`
 	CodingConfigs codingConfigs `json:"codingConfigs,omitempty"`
+	LoginNames    loginNames    `json:"loginNames,omitempty"`
 }
 
 var sessionFile = regexp.MustCompile(`^\.sessions/[a-f0-9]{24}/session\.json$`)
@@ -77,6 +78,7 @@ type storage struct {
 }
 
 var nativeFiles = map[string]bool{
+	loginNamesFile:         true,
 	".config/gh/hosts.yml": true, ".config/hcloud/cli.toml": true,
 	".azure/azureProfile.json": true, ".azure/msal_token_cache.json": true,
 	".cli-m365-all-connections.json": true, ".cli-m365-connection.json": true, ".cli-m365-msal-cache.json": true,

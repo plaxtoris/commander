@@ -89,36 +89,48 @@ func useHetzner(t *testing.T, a *app) {
 func TestInteractiveRenameEditAndDelete(t *testing.T) {
 	a := testApp(t)
 	useHetzner(t, a)
-	addSession(t, a, "personal", hMember("existing"))
+	original := addSession(t, a, "personal", hMember("existing"))
 	addSession(t, a, "work", hMember("existing"))
-	s := openUI(t, a.root)
-	s.wait(t, "2 sessions")
+	mustWrite(t, filepath.Join(a.root, ".secrets/coding/codex/other/auth.json"), []byte("{}"))
+	s := openUI(t, a.root, &pty.Winsize{Rows: 18, Cols: 44})
+	s.wait(t, "[r] rename session")
+	s.send(t, "R")
+	s.wait(t, "rename session: personal")
+	s.send(t, "\x15zeta\r")
+	s.wait(t, "session renamed to zeta")
 	s.send(t, "e")
-	s.wait(t, "[r] rename")
-	s.send(t, "r")
-	s.wait(t, "rename personal:")
-	s.send(t, "\x15private\r")
-	s.wait(t, "renamed to private")
+	s.wait(t, "[r] rename login")
+	s.send(t, "jR")
+	s.wait(t, "rename login: existing")
+	s.send(t, "\x15Büro\r")
+	s.wait(t, "login renamed to Büro")
+	p, err := a.findSession("zeta")
+	if err != nil || p.ID != original.ID || len(p.Accounts) != 1 || p.Accounts[0].ref() != "existing" {
+		t.Fatal("login rename changed the session or login identity", p, err)
+	}
 	s.send(t, " ")
-	s.wait(t, "[ ] existing")
-	if p, err := a.findSession("private"); err != nil || len(p.Accounts) != 0 {
+	s.wait(t, "[ ] Büro")
+	if p, err := a.findSession("zeta"); err != nil || len(p.Accounts) != 0 {
 		t.Fatal("edit did not save immediately", p, err)
 	}
-	s.send(t, "\x1b")
+	s.send(t, "Grq")
 	s.wait(t, "[q] quit")
-	s.send(t, "\x1b[Be")
-	s.wait(t, "[r] rename")
-	s.send(t, "r")
-	s.wait(t, "rename work:")
-	s.send(t, "\x15Private\r")
-	s.wait(t, "session private already exists")
-	s.send(t, "\x1b")
+	s.send(t, "kr")
+	s.wait(t, "rename session: work")
+	s.send(t, "\x15Zeta\r")
+	s.wait(t, "session zeta already exists")
+	s.send(t, "e")
+	s.wait(t, "[x] Büro")
+	s.send(t, "jr")
+	s.wait(t, "rename login: Büro")
+	s.send(t, "\x15discard\x1b")
+	s.wait(t, "[x] Büro")
+	s.send(t, "q")
 	s.wait(t, "[q] quit")
-	s.send(t, "\x1b[A")
-	s.send(t, "d")
-	s.wait(t, "delete session private?")
+	s.send(t, "jd")
+	s.wait(t, "delete session zeta?")
 	s.send(t, "y")
-	s.wait(t, "private deleted")
+	s.wait(t, "zeta deleted")
 	s.send(t, "q")
 	if err := s.command.Wait(); err != nil {
 		t.Fatal(err)
@@ -126,6 +138,39 @@ func TestInteractiveRenameEditAndDelete(t *testing.T) {
 	all, err := a.sessions()
 	if err != nil || len(all) != 1 || all[0].Name != "work" || len(all[0].Accounts) != 1 {
 		t.Fatal("changed another session", all, err)
+	}
+}
+
+func TestLoginNamesPreserveIdentityAndConcurrentEdits(t *testing.T) {
+	a := testApp(t)
+	user := ghMember("alice")
+	project := hMember("alice")
+	for _, invalid := range []string{"", " ", "name\nline", strings.Repeat("x", 81)} {
+		if err := a.renameLogin(user, "alice", invalid); err == nil {
+			t.Fatalf("accepted invalid login name %q", invalid)
+		}
+	}
+	results := make(chan error, 2)
+	go func() { results <- a.renameLogin(user, "alice", "work") }()
+	go func() { results <- a.renameLogin(project, "alice", "cloud") }()
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.renameLogin(user, "alice", "stale"); err == nil {
+		t.Fatal("a stale editor overwrote another rename")
+	}
+	names, err := newStorage(a.root).loginNames()
+	if err != nil || names.item(user).plain() != "work (alice · github.com)" || names.item(project).plain() != "cloud (alice)" {
+		t.Fatal("names lost their original login identities", names, err)
+	}
+	if err := a.renameLogin(user, "work", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	names, err = newStorage(a.root).loginNames()
+	if err != nil || len(names) != 1 || names[project.id()] != "cloud" {
+		t.Fatal("restoring the original name changed another login", names, err)
 	}
 }
 
@@ -383,7 +428,7 @@ func TestInteractiveAutomaticUpdate(t *testing.T) {
 			}
 			s := openUI(t, a.root)
 			s.wait(t, "[q] quit")
-			for _, unwanted := range []string{"Update Commander and all tools", "Tools and updates", "Setup", "[r] restart"} {
+			for _, unwanted := range []string{"Update Commander and all tools", "Tools and updates", "Setup", "[u] restart"} {
 				if strings.Contains(s.output, unwanted) {
 					t.Fatal("unexpected menu item", unwanted)
 				}
@@ -412,7 +457,7 @@ func TestInteractiveAutomaticUpdate(t *testing.T) {
 				t.Fatal("simultaneous launches repeated the release check", checks.Load())
 			}
 			if valid {
-				other.wait(t, "update [r] restart")
+				other.wait(t, "update [u] restart")
 			}
 			other.send(t, "q")
 			if err := other.command.Wait(); err != nil {
@@ -426,8 +471,12 @@ func TestInteractiveAutomaticUpdate(t *testing.T) {
 				t.Fatal("worker replaced the running version", err)
 			}
 			if mode == "restart key" {
-				s.wait(t, "update ready  [r] restart")
+				s.wait(t, "update ready  [u] restart")
 				s.send(t, "r")
+				s.wait(t, "rename session: work")
+				s.send(t, "\x1b")
+				s.wait(t, "[u] restart")
+				s.send(t, "u")
 			} else {
 				s = openUI(t, a.root)
 			}
@@ -566,7 +615,7 @@ func TestSessionGroupsAlignAndWrapBetweenItems(t *testing.T) {
 	}, Repositories: []string{"acme/*", "acme/tool"}}
 	render := func(s session, width int) string {
 		lines := []string{}
-		for _, line := range groupLines(s.groups(), width) {
+		for _, line := range groupLines(s.groups(nil), width) {
 			lines = append(lines, line.plain())
 		}
 		return strings.Join(lines, "\n")
@@ -632,7 +681,7 @@ func TestInteractiveMenuShowsSelectedAccounts(t *testing.T) {
 }
 
 func accountTable(rows []account, limit int) string {
-	lines := accountLines(rows, limit)
+	lines := accountLines(rows, limit, nil)
 	text := make([]string, len(lines))
 	for i, line := range lines {
 		text[i] = strings.TrimRight(line.plain(), " ")

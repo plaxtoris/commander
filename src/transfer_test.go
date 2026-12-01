@@ -21,6 +21,12 @@ func TestSessionExportIncludesSharedMemoryAndOnlySelectedLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	addSession(t, source, "private", members...)
+	if err := source.renameLogin(members[0], "alice", "work code"); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.renameLogin(members[1], "project", "private cloud"); err != nil {
+		t.Fatal(err)
+	}
 	mustWrite(t, filepath.Join(source.root, "MEMORY.md"), []byte("* Keep replies concise.\n"))
 	payload, err := source.exportSnapshot([]string{work.ID}, true)
 	if err != nil {
@@ -28,6 +34,9 @@ func TestSessionExportIncludesSharedMemoryAndOnlySelectedLogins(t *testing.T) {
 	}
 	if payload.Memory == nil || *payload.Memory != "* Keep replies concise.\n" || len(payload.Profile.Profiles) != 1 || len(payload.Logins) != 2 || !bytes.Equal(encode(payload.Accounts), encode(work.Accounts)) {
 		t.Fatal("archive lost shared memory or changed the session selection")
+	}
+	if !reflect.DeepEqual(payload.LoginNames, loginNames{members[0].id(): "work code"}) {
+		t.Fatal("export included the wrong login names", payload.LoginNames)
 	}
 	stale := session{Name: "stale", Accounts: []member{members[0], ghMember("gone")}, Repositories: []string{}}
 	if _, err = source.sessionArchive(stale); err == nil || !strings.Contains(err.Error(), "gone @ github.com has no saved login") {
@@ -43,6 +52,13 @@ func TestSessionExportIncludesSharedMemoryAndOnlySelectedLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = target.importSelected(payload, selection); err != nil {
+		t.Fatal(err)
+	}
+	names, err := newStorage(target.root).loginNames()
+	if err != nil || !reflect.DeepEqual(names, payload.LoginNames) {
+		t.Fatal("login names did not survive import", names, err)
+	}
+	if err := target.renameLogin(members[0], "work code", "local name"); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range work.Accounts {
@@ -76,6 +92,9 @@ func TestSessionExportIncludesSharedMemoryAndOnlySelectedLogins(t *testing.T) {
 	}
 	if replaced, err := target.findSession("work"); err != nil || replaced.ID == imported.ID {
 		t.Fatal("session was not recreated", err)
+	}
+	if names, err := newStorage(target.root).loginNames(); err != nil || names[members[0].id()] != "local name" {
+		t.Fatal("repeat import overwrote the local login name", names, err)
 	}
 	if _, err = os.Stat(filepath.Dir(filepath.Dir(legacy))); !os.IsNotExist(err) {
 		t.Fatal("old session state remains", err)

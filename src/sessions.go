@@ -289,9 +289,12 @@ func (a *app) updateSession(id string, change func(*session) error) error {
 }
 
 func (a *app) renameSession(s session, name string) error {
-	return a.updateSession(s.ID, func(s *session) error {
-		s.Name = name
-		return a.checkName(name, s.ID)
+	return a.updateSession(s.ID, func(current *session) error {
+		if current.Name != s.Name && current.Name != name {
+			return errors.New("session name changed elsewhere; try again")
+		}
+		current.Name = name
+		return a.checkName(name, current.ID)
 	})
 }
 
@@ -372,13 +375,13 @@ type group struct {
 }
 
 // Groups lists the session's accounts by service, then its repositories.
-func (s session) groups() []group {
+func (s session) groups(aliases loginNames) []group {
 	groups := []group{}
 	for _, service := range services {
 		g := group{label: serviceName(service)}
 		for _, m := range s.Accounts {
 			if m.Service == service {
-				g.items = append(g.items, m.item())
+				g.items = append(g.items, aliases.item(m))
 			}
 		}
 		if len(g.items) > 0 {
@@ -398,11 +401,12 @@ func (s session) groups() []group {
 	return groups
 }
 
-func (s session) summary() string {
+func (s session) summary(aliases loginNames) string {
 	var names []string
 	for _, m := range s.Accounts {
 		if tool := agents[m.Service]; tool != "" {
-			names = append(names, tool+" · "+m.Account)
+			name, _ := aliases.display(m)
+			names = append(names, tool+" · "+name)
 		}
 	}
 	if len(names) == 0 {
@@ -455,12 +459,16 @@ func (a *app) sessionCommand(args []string) error {
 		if err != nil {
 			return err
 		}
+		aliases, err := newStorage(a.root).loginNames()
+		if err != nil {
+			return err
+		}
 		for i, s := range all {
 			if i > 0 {
 				fmt.Fprintln(a.out)
 			}
 			fmt.Fprintln(a.out, s.Name)
-			for _, line := range groupLines(s.groups(), 0) {
+			for _, line := range groupLines(s.groups(aliases), 0) {
 				fmt.Fprintln(a.out, "  "+line.plain())
 			}
 		}

@@ -164,12 +164,12 @@ func watchReleases(root string) int {
 }
 
 func restartHint(width int) uiLine {
-	hint := "update ready  [r] restart"
+	hint := "update ready  [u] restart"
 	if len(hint) > width {
-		hint = "update [r] restart"
+		hint = "update [u] restart"
 	}
 	if len(hint) > width {
-		hint = "[r] restart"
+		hint = "[u] restart"
 	}
 	return uiLine{{strings.Repeat(" ", max(0, width-len(hint))) + hint, "2"}}
 }

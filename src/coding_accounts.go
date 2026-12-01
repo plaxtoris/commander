@@ -574,7 +574,7 @@ func validCodingRecord(service string, v any) bool {
 	return false
 }
 
-func (a *app) pickCodingAccount(sessionName string) (member, error) {
+func (a *app) pickCodingAccount(sessionName string, aliases loginNames) (member, error) {
 	admin := a.admin()
 	var options []string
 	var picks []member
@@ -588,7 +588,7 @@ func (a *app) pickCodingAccount(sessionName string) (member, error) {
 		}
 		for _, r := range rows {
 			picks = append(picks, r.member)
-			options = append(options, agents[service]+" · "+r.Account)
+			options = append(options, agents[service]+" · "+aliases.item(r.member).plain())
 		}
 	}
 	for _, service := range services {

@@ -80,10 +80,17 @@ func normalizeArchive(p profileArchive) (profileArchive, error) {
 		return p, err
 	}
 	grouped := map[string][]member{}
+	named := 0
 	for _, m := range p.Accounts {
 		grouped[m.Service] = append(grouped[m.Service], m)
+		if name, ok := p.LoginNames[m.id()]; ok {
+			if !validName(name) {
+				return p, errFormat
+			}
+			named++
+		}
 	}
-	if len(grouped) != len(p.Logins) {
+	if named != len(p.LoginNames) || len(grouped) != len(p.Logins) {
 		return p, errFormat
 	}
 	for service, state := range p.Logins {
@@ -98,8 +105,14 @@ func normalizeArchive(p profileArchive) (profileArchive, error) {
 func (a *app) archiveSessions(sessions []session, memory *string) (profileArchive, error) {
 	p := profileArchive{
 		Format: "commander-profile", Version: 2, Accounts: []member{}, Memory: memory,
-		Profile: selections{Version: 1, Profiles: map[string][]member{}, Scopes: map[string][]string{}},
-		Logins:  map[string]object{},
+		Profile:    selections{Version: 1, Profiles: map[string][]member{}, Scopes: map[string][]string{}},
+		Logins:     map[string]object{},
+		LoginNames: loginNames{},
+	}
+	store := newStorage(a.root)
+	aliases, err := store.loginNames()
+	if err != nil {
+		return p, err
 	}
 	grouped := map[string][]member{}
 	seen := map[string]bool{}
@@ -108,12 +121,14 @@ func (a *app) archiveSessions(sessions []session, memory *string) (profileArchiv
 		for _, m := range s.Accounts {
 			if !seen[m.id()] {
 				seen[m.id()] = true
+				if name := aliases[m.id()]; name != "" {
+					p.LoginNames[m.id()] = name
+				}
 				p.Accounts = append(p.Accounts, m)
 				grouped[m.Service] = append(grouped[m.Service], m)
 			}
 		}
 	}
-	store := newStorage(a.root)
 	configs, err := store.codingConfigs()
 	if err != nil {
 		return p, err
@@ -153,6 +168,22 @@ func (a *app) importSelected(payload profileArchive, selection importSelection) 
 	}
 	store := newStorage(a.root)
 	files := map[string][]byte{}
+	if len(p.LoginNames) > 0 {
+		names, err := store.loginNames()
+		if err != nil {
+			return err
+		}
+		changed := false
+		for _, m := range selection.Accounts {
+			id := m.id()
+			if name := p.LoginNames[id]; name != "" && names[id] == "" {
+				names[id], changed = name, true
+			}
+		}
+		if changed {
+			files[filepath.Join(".secrets", loginNamesFile)] = encode(names)
+		}
+	}
 	grouped := map[string][]member{}
 	for _, m := range selection.Accounts {
 		grouped[m.Service] = append(grouped[m.Service], m)

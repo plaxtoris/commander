@@ -95,14 +95,14 @@ func statusLabel(state string) (string, string) {
 
 // Account lines group accounts under their service with aligned columns.
 // Narrow terminals stack each account instead of truncating its identity.
-func accountLines(rows []account, limit int) []uiLine {
+func accountLines(rows []account, limit int, aliases loginNames) []uiLine {
 	if len(rows) == 0 {
 		return []uiLine{{{"no accounts yet", "2"}}}
 	}
 	cells := make([][3]string, len(rows))
 	widths := [3]int{}
 	for i, r := range rows {
-		name, context := r.display()
+		name, context := aliases.display(r.member)
 		status, _ := statusLabel(r.State)
 		cells[i] = [3]string{name, context, status}
 		for j, cell := range cells[i] {

@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-const homeKeys = "[enter] start  [e] edit  [d] delete  [c] check  [x] export  [i] import  [q] quit"
-const editKeys = "[space] toggle  [r] rename  [esc] back"
+const homeKeys = "[enter] start  [e] edit  [r] rename session  [d] delete  [c] check  [x] export  [i] import  [q] quit"
+const editKeys = "[space] toggle  [esc] back"
 
 type menuAction struct{ key, label string }
 
@@ -45,6 +45,10 @@ func (a *app) menu(showUpdates bool) error {
 		if err != nil {
 			return err
 		}
+		aliases, err := newStorage(a.root).loginNames()
+		if err != nil {
+			return err
+		}
 		states := admin.health()
 		if check {
 			checking, check = admin.checkHealth(all, states), false
@@ -56,14 +60,17 @@ func (a *app) menu(showUpdates bool) error {
 		// One calm line per session; the selected one lists its accounts below.
 		rows := []row{}
 		for i, s := range all {
-			used := s.summary()
+			if a.session != nil && s.ID == a.session.ID {
+				title = "session " + s.Name
+			}
+			used := s.summary(aliases)
 			r := row{pick: true, line: uiLine{{pad(s.Name, names), "1"}, {"   " + used, "2"}}}
 			issues := healthIssues(s, states)
 			if len(issues) > 0 {
 				r.line = append(r.line, uiSpan{"  !", "33"})
 			}
 			r.detail = func(width int) []uiLine {
-				groups := s.groups()
+				groups := s.groups(aliases)
 				scope := groups[:0]
 				for _, g := range groups {
 					switch g.label {
@@ -126,7 +133,7 @@ func (a *app) menu(showUpdates bool) error {
 		case key == "q" || key == "esc":
 			admin.clear()
 			return nil
-		case key == "r" && showUpdates && a.restartReady():
+		case key == "u" && showUpdates && a.restartReady():
 			var applied bool
 			applied, err = a.applyPendingRelease()
 			if err == nil && (applied || a.runningReplaced()) {
@@ -141,7 +148,7 @@ func (a *app) menu(showUpdates bool) error {
 				checking = admin.checkHealth(all, nil)
 			}
 		case key == "l" && len(issues) > 0:
-			notice, err = admin.reviewAccountIssues(all, issues)
+			notice, err = admin.reviewAccountIssues(all, issues, aliases)
 		case key == "n" || key == "enter" && i == len(all):
 			s, err = admin.createSession()
 			if err == nil {
@@ -154,6 +161,16 @@ func (a *app) menu(showUpdates bool) error {
 				}
 			}
 		case !picked:
+		case key == "r" || key == "R":
+			focus = s.ID
+			var name string
+			name, err = admin.prompt("rename session", s.Name, nil)
+			if err == nil && name != s.Name {
+				err = admin.renameSession(s, name)
+				if err == nil {
+					notice = "session renamed to " + name
+				}
+			}
 		case key == "enter":
 			err = admin.code(s)
 			focus = s.ID
@@ -180,7 +197,7 @@ func (a *app) menu(showUpdates bool) error {
 	}
 }
 
-func (a *app) reviewAccountIssues(all []session, issues []accountIssue) (string, error) {
+func (a *app) reviewAccountIssues(all []session, issues []accountIssue, aliases loginNames) (string, error) {
 	rows := make([]row, len(issues))
 	for i, issue := range issues {
 		keys := "[enter] check again  [esc] back"
@@ -190,7 +207,7 @@ func (a *app) reviewAccountIssues(all []session, issues []accountIssue) (string,
 			keys = "[enter] edit accounts  [c] check again  [esc] back"
 		}
 		status, tone := statusLabel(issue.State)
-		line := append(uiLine{{serviceName(issue.Service) + "  ", "2"}}, issue.item()...)
+		line := append(uiLine{{serviceName(issue.Service) + "  ", "2"}}, aliases.item(issue.member)...)
 		rows[i] = row{pick: true, line: append(line, uiSpan{"  " + status, tone}),
 			keys: keys,
 			detail: func(width int) []uiLine {
@@ -209,7 +226,7 @@ func (a *app) reviewAccountIssues(all []session, issues []accountIssue) (string,
 		}
 		issue := issues[i]
 		current := a.resolve([]member{issue.member})[0]
-		name, _ := issue.display()
+		name, _ := aliases.display(issue.member)
 		if ready(current.State) {
 			return name + " connected", nil
 		}
@@ -290,6 +307,10 @@ func (a *app) editSelection(title string, existing *session, focus ...string) ([
 	showScope := !creating
 selection:
 	for {
+		aliases, err := newStorage(a.root).loginNames()
+		if err != nil {
+			return nil, nil, err
+		}
 		if reload {
 			a.loading(title)
 			if showScope {
@@ -379,7 +400,7 @@ selection:
 			names := make([]string, len(gitLogins))
 			current, id := 0, route(scope)
 			for i, m := range gitLogins {
-				names[i] = m.ref()
+				names[i] = aliases.item(m).plain()
 				if id == m.id() {
 					current = i
 				}
@@ -415,7 +436,7 @@ selection:
 		}
 		names, contexts := 0, 0
 		for _, r := range logins {
-			name, context := r.display()
+			name, context := aliases.display(r.member)
 			names, contexts = max(names, min(32, textWidth(name))), max(contexts, min(28, textWidth(context)))
 		}
 		for _, service := range services {
@@ -428,7 +449,7 @@ selection:
 					header(serviceName(service))
 					first = false
 				}
-				name, context := r.display()
+				name, context := aliases.display(r.member)
 				line := uiLine{mark(chosen[r.id()]), {" " + pad(name, names) + "  ", ""}, {pad(context, contexts), "2"}}
 				if !ready(r.State) {
 					status, color := statusLabel(r.State)
@@ -441,6 +462,7 @@ selection:
 				if ready(r.State) || r.State == "Sign in again" {
 					rowKeys = "[d] delete login  " + rowKeys
 				}
+				rowKeys = "[r] rename login  " + rowKeys
 				rendered := row{indent: 2, pick: true, line: line, keys: rowKeys}
 				if r.canReconnect() {
 					rendered.keys = "[l] sign in again  " + rendered.keys
@@ -466,7 +488,7 @@ selection:
 						label := "choose login"
 						for _, m := range gitLogins {
 							if route(scope) == m.id() {
-								label = m.ref()
+								label = aliases.item(m).plain()
 								break
 							}
 						}
@@ -530,12 +552,13 @@ selection:
 				return nil, nil, errCancelled
 			}
 			return nil, nil, nil
-		case key == "r" && existing != nil:
-			name, err := a.prompt("rename "+title, title, nil)
-			if err == nil && name != title {
-				if err = a.renameSession(*existing, name); err == nil {
-					existing.Name, title = name, name
-					notice, tone = "renamed to "+name, "32"
+		case (key == "r" || key == "R") && t.login >= 0:
+			m := logins[t.login].member
+			current, _ := aliases.display(m)
+			name, err := a.prompt("rename login", current, nil)
+			if err == nil && name != current {
+				if err = a.renameLogin(m, current, name); err == nil {
+					notice, tone = "login renamed to "+name, "32"
 				}
 			}
 			if err != nil && !errors.Is(err, errCancelled) {
@@ -545,7 +568,7 @@ selection:
 			r := logins[t.login]
 			err = a.reconnect(r.member)
 			if err == nil {
-				name, _ := r.display()
+				name, _ := aliases.display(r.member)
 				notice, tone = name+" connected", "32"
 			} else if !errors.Is(err, errCancelled) {
 				notice = err.Error()
@@ -608,7 +631,7 @@ selection:
 			changed = true
 		case key == "d" && t.login >= 0:
 			r := logins[t.login]
-			err = a.removeLogin(r)
+			err = a.removeLogin(r, logins, aliases)
 			if err == nil {
 				for _, login := range logins {
 					if loginMatchesRemoval(login.member, r.member) {
@@ -807,7 +830,7 @@ func loginMatchesRemoval(m, removed member) bool {
 
 // RemoveLogin deletes a saved login after confirmation and removes it from
 // every session. Azure signs out all subscriptions of the same user.
-func (a *app) removeLogin(r account) error {
+func (a *app) removeLogin(r account, logins []account, aliases loginNames) error {
 	if r.State == "Missing account" {
 		return errors.New("this login is not connected; untick it instead")
 	}
@@ -821,13 +844,26 @@ func (a *app) removeLogin(r account) error {
 	match := func(m member) bool {
 		return loginMatchesRemoval(m, r.member)
 	}
+	removed := map[string]bool{}
+	for _, login := range logins {
+		if match(login.member) {
+			removed[login.id()] = true
+		}
+	}
 	users := []string{}
 	for _, s := range all {
-		if len(without(s.Accounts, match)) != len(s.Accounts) {
+		used := false
+		for _, m := range s.Accounts {
+			if match(m) {
+				removed[m.id()] = true
+				used = true
+			}
+		}
+		if used {
 			users = append(users, s.Name)
 		}
 	}
-	name, _ := r.display()
+	name, _ := aliases.display(r.member)
 	question := "delete login " + serviceName(r.Service) + " " + name + "?"
 	if len(users) > 0 {
 		question += " used by " + strings.Join(users, ", ") + "."
@@ -841,6 +877,14 @@ func (a *app) removeLogin(r account) error {
 	}
 	defer unlock()
 	if err = a.deleteLogin(r.member); err != nil {
+		return err
+	}
+	if err = a.editLoginNames(func(names loginNames) error {
+		for id := range removed {
+			delete(names, id)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	for _, s := range all {

@@ -191,18 +191,22 @@ func (a *app) codingWorkspace(s session) (string, error) {
 }
 
 func (a *app) code(s session) error {
+	aliases, err := newStorage(a.root).loginNames()
+	if err != nil {
+		return err
+	}
 	var choices []member
 	var labels []string
 	for _, m := range s.Accounts {
 		if agent := agents[m.Service]; agent != "" {
 			choices = append(choices, m)
-			labels = append(labels, agent+" · "+m.Account)
+			labels = append(labels, agent+" · "+aliases.item(m).plain())
 		}
 	}
 	var selected member
 	switch len(choices) {
 	case 0:
-		m, err := a.pickCodingAccount(s.Name)
+		m, err := a.pickCodingAccount(s.Name, aliases)
 		if err != nil {
 			return err
 		}
