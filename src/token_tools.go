@@ -37,6 +37,12 @@ var serviceHTTP = &http.Client{
 
 var tokenServices = []string{"dockerhub", "confluence", "google"}
 
+var tokenHelp = map[string]string{
+	"dockerhub":  "example: api /v2/namespaces/USERNAME/repositories\n",
+	"confluence": "example: api /api/v2/pages?limit=10\n",
+	"google":     googleHelp,
+}
+
 func tokenService(service string) bool { return contains(tokenServices, service) }
 func tokenFile(service string) string  { return ".config/commander/" + service + ".json" }
 
@@ -345,6 +351,12 @@ func apiEndpoint(service, path string) (string, error) {
 			return "", errors.New("invalid API path")
 		}
 	}
+	// Agents write searches with plain spaces, which a request line cannot carry.
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", errors.New("invalid API query")
+	}
+	u.RawQuery = query.Encode()
 	switch service {
 	case "confluence":
 		u.Path = strings.TrimPrefix(u.Path, "/wiki")
@@ -396,18 +408,11 @@ func (a *app) tokenRun(service string, args []string, capture bool) ([]byte, err
 		return nil, err
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintf(&out, "%s · commander built-in cli\n\n  whoami [--account ACCOUNT]\n  api PATH [-X METHOD] [--input FILE|-] [--account ACCOUNT]\n\nuses the session selection. add logins in the commander menu.\n", serviceName(service))
-		switch service {
-		case "dockerhub":
-			fmt.Fprint(&out, "  docker [--account ACCOUNT] -- DOCKER_ARGS\n\n")
-			fmt.Fprintln(&out, "example: api /v2/namespaces/USERNAME/repositories")
-		case "google":
-			fmt.Fprint(&out, "sending mail, guest invitations and calendar sharing are turned off.\n\n")
-			fmt.Fprintln(&out, "example: api '/gmail/v1/users/me/messages?q=is:unread&maxResults=10'")
-			fmt.Fprintln(&out, "example: api '/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&timeMin=2026-01-01T00:00:00Z'")
-		default:
-			fmt.Fprintln(&out, "example: api /api/v2/pages?limit=10")
+		fmt.Fprintf(&out, "%s · commander built-in cli\n\n  whoami [--account ACCOUNT]\n  api PATH [-X METHOD] [--input FILE|-] [--account ACCOUNT]\n", serviceName(service))
+		if service == "dockerhub" {
+			fmt.Fprintln(&out, "  docker [--account ACCOUNT] -- DOCKER_ARGS")
 		}
+		fmt.Fprint(&out, "\nuses the session selection. add logins in the commander menu.\n\n", tokenHelp[service])
 		return emit(out.Bytes())
 	}
 	if args[0] == "version" || args[0] == "--version" {

@@ -118,9 +118,9 @@ func TestTokenCLIScopeIdentityAndStreams(t *testing.T) {
 			}
 			input := filepath.Join(t.TempDir(), "body.json")
 			mustWrite(t, input, []byte("{\"name\":\"with spaces\"}\n"))
-			path := "/v2/namespaces/alice/repositories/repo?q=a%20b"
+			path := "/v2/namespaces/alice/repositories/repo?q=a b"
 			if service == "confluence" {
-				path = "/api/v2/pages/123?q=a%20b"
+				path = "/api/v2/pages/123?q=a b"
 			}
 			if err := a.command([]string{"exec", "--", service, "api", path, "-X", "PATCH", "--input", input}); err != nil {
 				t.Fatal(err)

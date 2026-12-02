@@ -36,7 +36,14 @@ func TestGoogleRequestsStayInsideTheAccount(t *testing.T) {
 		{"POST", events, `{"eventType":"focusTime","focusTimeProperties":{"autoDeclineMode":"declineNone","declineMessage":"busy"}}`, ""},
 		{"POST", events, `{"eventType":"focusTime","focusTimeProperties":{"autoDeclineMode":"declineNone"}}`, events + "?sendUpdates=none"},
 		{"POST", events, `{"summary":"a"} {"summary":"b"}`, ""},
-		{"GET", "/gmail/v1/users/me/messages?q=is:unread", "", "/gmail/v1/users/me/messages?q=is:unread"},
+		{"GET", "/gmail/v1/users/me/messages?q=is:unread", "", "/gmail/v1/users/me/messages?q=is%3Aunread"},
+		// Agents write searches with plain spaces; Google rejects them unencoded.
+		{"GET", "/gmail/v1/users/me/messages?q=from:bank newer_than:7d&maxResults=5", "", "/gmail/v1/users/me/messages?maxResults=5&q=from%3Abank+newer_than%3A7d"},
+		{"DELETE", "/gmail/v1/users/me/messages/m1", "", ""},
+		{"DELETE", "/gmail/v1/users/me/threads/t1", "", ""},
+		{"POST", "/gmail/v1/users/me/messages/batchDelete", `{"ids":["m1"]}`, ""},
+		{"POST", "/gmail/v1/users/me/messages/m1/trash", "", "/gmail/v1/users/me/messages/m1/trash"},
+		{"DELETE", "/gmail/v1/users/me/drafts/d1", "", "/gmail/v1/users/me/drafts/d1"},
 		{"POST", "/gmail/v1/users/me/drafts", `{"message":{"raw":"eA"}}`, "/gmail/v1/users/me/drafts"},
 		{"POST", "/gmail/v1/users/me/messages/m1/modify", `{"removeLabelIds":["UNREAD"]}`, "/gmail/v1/users/me/messages/m1/modify"},
 		{"POST", "/gmail/v1/users/me/labels", `{"name":"acl"}`, "/gmail/v1/users/me/labels"},
@@ -71,7 +78,10 @@ func TestGoogleRequestsStayInsideTheAccount(t *testing.T) {
 	if err != nil || string(body) != `{"attendees":[],"count":12345678901234567890}` {
 		t.Fatal("event body", string(body), err)
 	}
-	for _, path := range []string{"/gmail/v1/users/me/messages/send/", "/gmail/v1/users/me/messages/send;x", "/gmail/v1/users/bob@example.com/messages", "/drive/v3/files", "/upload/gmail/v1/users/me/messages/send", "/gmail/v1/users/me/../../calendar", "/calendar/v3/%2e%2e/x", "https://evil.test/gmail/v1/users/me/"} {
+	if _, _, err := googleRequest("DELETE", "/gmail/v1/users/me/messages/m1", nil, me); err == nil || !strings.Contains(err.Error(), "trash") {
+		t.Fatal("permanent deletion does not point to trash", err)
+	}
+	for _, path := range []string{"/gmail/v1/users/me/messages?q=%zz", "/gmail/v1/users/me/messages/send/", "/gmail/v1/users/me/messages/send;x", "/gmail/v1/users/bob@example.com/messages", "/drive/v3/files", "/upload/gmail/v1/users/me/messages/send", "/gmail/v1/users/me/../../calendar", "/calendar/v3/%2e%2e/x", "https://evil.test/gmail/v1/users/me/"} {
 		if _, err := apiEndpoint("google", path); err == nil {
 			t.Error("accepted", path)
 		}
@@ -206,6 +216,24 @@ func TestGoogleRevokedOrChangedLoginStopsBeforeActing(t *testing.T) {
 				t.Fatal("health state", rows[0].State)
 			}
 		})
+	}
+}
+
+// Agents read help before first use, so it must name the recipes and limits.
+func TestGoogleHelpListsRecipesAndLimits(t *testing.T) {
+	a := testApp(t)
+	out, err := a.tokenRun("google", []string{"help"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"api PATH", "format=raw", "/drafts", "/trash", "settings/timezone", "sending mail", "read only"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("help lacks %q:\n%s", want, out)
+		}
+	}
+	out, _ = a.tokenRun("dockerhub", []string{"help"}, true)
+	if !strings.Contains(string(out), "DOCKER_ARGS\n\nuses the session selection") {
+		t.Fatalf("docker command is not listed with the other commands:\n%s", out)
 	}
 }
 
