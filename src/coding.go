@@ -265,11 +265,11 @@ func (a *app) runAgent(m member, args []string) error {
 		return err
 	}
 	defer unlock()
-	home, err := a.privateRuntimeDir()
+	home, cleanup, err := a.privateRuntimeDir()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(home)
+	defer cleanup()
 	if account, err := user.Current(); err == nil {
 		if err = linkSSH(home, account.HomeDir); err != nil {
 			return err

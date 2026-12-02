@@ -68,13 +68,18 @@ chmod +x commander && ./commander
   and calendar sharing stay turned off.
 - **Delete.** Press `d` on a session and confirm. To open a shell, run
   `commander session shell NAME`.
-- **Transfer.** Press `x` to choose sessions and `MEMORY.md` for the encrypted
-  `commander.zip` archive. Press `i` to choose a ZIP from the Commander folder
-  or enter a path. After one confirmation the import deletes all local
-  sessions, logins, chats, memory and agent settings and replaces them with
-  the archive. Workspaces and tools stay. Close open session shells first.
-  `commander export SESSION` also includes existing memory and shared agent settings.
-  After an import, sign in to a Claude subscription again through Claude Code.
+- **Export.** Press `x` to save an encrypted `commander.zip` in the Commander
+  folder. All sessions and memory start selected. Use space to change the
+  selection and enter to save. The archive includes logins for the selected
+  sessions and all shared agent settings. For one session, use
+  `commander export SESSION` to save `SESSION.zip` in the current folder.
+- **Import.** Press `i` to choose a ZIP or enter its path, then enter its
+  password. Commander shows the filename and contents. Confirm once with `y`
+  to permanently delete every local session, login, chat history, memory and
+  shared agent setting. Only the data in that ZIP is restored. This also
+  applies to an archive containing just one session or just memory.
+  Project files and installed tools stay. Close open sessions before importing.
+  Claude subscriptions require a fresh sign in through Claude Code.
 - **Portable.** Commander installs the official CLIs on demand in its tools
   directory. The background check also refreshes installed tools. Active agent
   updates wait until the agent is idle. Pi lives in `tools/pi/`.
@@ -101,7 +106,7 @@ an existing Claude account profile, import its user settings with
 
 Claude keeps inactive conversations for 36,500 days by default. Set
 `cleanupPeriodDays` in its shared settings to choose a shorter retention period.
-Chat history stays on this machine when you export a session.
+Chat history is local to this installation. Import permanently deletes it.
 
 Pi remembers the last model and thinking level you chose in each Commander
 session, separately for each endpoint. Changes take effect immediately for the
@@ -142,9 +147,7 @@ Commander includes `pi-token-speed` in its release. Every new Pi chat shows
 tokens per second in the status bar during a reply and the average when it
 finishes. Use `/tps` in Pi to customize the display.
 
-Encrypted exports automatically include all saved agent settings. Import replaces
-all saved agent settings with those in the archive. Use the current Commander
-version to open archives with settings.
+Use the current Commander version to open archives with shared agent settings.
 Use these files for preferences and manage logins through the Commander menu.
 
 ## Update cleanup

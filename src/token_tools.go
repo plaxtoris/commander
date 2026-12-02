@@ -536,11 +536,10 @@ func (a *app) dockerConfig(selector string) (string, func(), error) {
 	if err := a.ensure(); err != nil {
 		return "", empty, err
 	}
-	dir, err := a.privateRuntimeDir()
+	dir, cleanup, err := a.privateRuntimeDir()
 	if err != nil {
 		return "", empty, err
 	}
-	cleanup := func() { os.RemoveAll(dir) }
 	if err = atomicWrite(filepath.Join(dir, "config.json"), encode(object{"auths": auths}), 0600); err != nil {
 		cleanup()
 		return "", empty, err

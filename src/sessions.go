@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // Sessions are named account and repository selections without credentials.
@@ -590,7 +589,7 @@ func (a *app) logins(only ...string) ([]account, map[string]string) {
 	rows := []account{}
 	failed := map[string]string{}
 	states := a.health()
-	checked := time.Now().UTC()
+	recordHealth := a.healthRecorder()
 	var verified []account
 	for _, service := range services {
 		if len(only) > 0 && !contains(only, service) || !codingService(service) && !tokenService(service) && !a.toolUsed(serviceTools[service]) {
@@ -613,7 +612,7 @@ func (a *app) logins(only ...string) ([]account, map[string]string) {
 		}
 		rows = append(rows, found...)
 	}
-	a.rememberHealthAt(verified, checked)
+	recordHealth(verified)
 	return rows, failed
 }
 

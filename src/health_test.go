@@ -54,9 +54,9 @@ func TestRememberedHealthSurvivesRestartAndOlderChecks(t *testing.T) {
 	if err != nil || len(healthIssues(s, b.health())) != 1 {
 		t.Fatal("restart lost the warning", err)
 	}
-	old := time.Now().UTC()
+	old := b.healthRecorder()
 	b.rememberHealth([]account{{member: m, State: "Ready"}})
-	b.rememberHealthAt([]account{{member: m, State: "Sign in again"}}, old)
+	old([]account{{member: m, State: "Sign in again"}})
 	if len(healthIssues(s, a.health())) != 0 {
 		t.Fatal("an older check replaced a successful reconnect")
 	}

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -172,10 +171,13 @@ func validateSelections(p selections) error {
 			}
 		}
 	}
+	seen := map[string]bool{}
 	for name, members := range p.Profiles {
-		if !validName(name) || validateMembers(members) != nil {
+		key := strings.ToLower(name)
+		if seen[key] || !validName(name) || validateMembers(members) != nil {
 			return invalid
 		}
+		seen[key] = true
 	}
 	return nil
 }
@@ -309,7 +311,7 @@ func serviceFailure(err error) string {
 }
 
 func (a *app) resolve(members []member) []account {
-	checked := time.Now().UTC()
+	recordHealth := a.healthRecorder()
 	admin := a.admin()
 	found := map[string]account{}
 	tokens := map[string]tokenLogin{}
@@ -374,7 +376,7 @@ func (a *app) resolve(members []member) []account {
 		}
 		result = append(result, account{member: m, Active: r.Active, State: state})
 	}
-	a.rememberHealthAt(result, checked)
+	recordHealth(result)
 	return result
 }
 

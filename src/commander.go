@@ -136,9 +136,9 @@ Sessions
   commander session rename NAME NEW        keeps open shells, tasks and containers
   commander session delete NAME            removes it and its containers
   commander session shell NAME             opens a shell with its selection
-  commander export                         selects sessions and memory for commander.zip
+  commander export                         saves selected sessions and memory to commander.zip
   commander export SESSION                 saves a session, its logins, memory and agent settings
-  commander import [FILE.zip]              replaces sessions, logins and memory with an archive
+  commander import [FILE.zip]              deletes all local profile data and restores the archive
   commander context                        shows the session scope and selectors
   commander overview [SESSION]             checks account status
 

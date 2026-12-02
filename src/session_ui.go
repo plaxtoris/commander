@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 )
@@ -141,6 +140,9 @@ func (a *app) menu(showUpdates bool) error {
 			}
 		case key == "i":
 			notice, err = admin.importArchive("")
+			if err == nil {
+				title, check, at = "", true, 0
+			}
 		case key == "x":
 			notice, err = admin.chooseExport()
 		case key == "c":
@@ -713,11 +715,10 @@ func without(members []member, drop func(member) bool) []member {
 func (a *app) githubOwners(m member) ([]string, error) {
 	host, user := m.github()
 	owners := []string{user + "/*"}
-	root, extra, finish, err := a.accountRuntime(m)
+	extra, finish, err := a.accountRuntime(m)
 	if err != nil {
 		return owners, err
 	}
-	defer os.RemoveAll(root)
 	data, runErr := a.run("gh", []string{"api", "--hostname", host, "--paginate", "user/orgs", "--jq", ".[].login"}, true, extra)
 	if err = errors.Join(runErr, finish()); err != nil {
 		return owners, err

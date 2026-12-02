@@ -31,27 +31,37 @@ func (a *app) health() map[string]accountHealth {
 }
 
 func (a *app) rememberHealth(rows []account) {
-	a.rememberHealthAt(rows, time.Now().UTC())
+	a.healthRecorder()(rows)
 }
 
-func (a *app) rememberHealthAt(rows []account, checked time.Time) {
-	if len(rows) == 0 {
-		return
-	}
-	unlock, err := a.waitLock("health")
-	if err != nil {
-		return
-	}
-	defer unlock()
-	states := a.health()
-	for _, r := range rows {
-		if !states[r.id()].Checked.After(checked) {
-			states[r.id()] = accountHealth{State: r.State, Checked: checked}
+// A check may finish after an import has replaced the entire session store.
+func (a *app) healthRecorder() func([]account) {
+	dir := filepath.Join(a.root, ".sessions")
+	original, _ := os.Stat(dir)
+	checked := time.Now().UTC()
+	return func(rows []account) {
+		if len(rows) == 0 {
+			return
 		}
-	}
-	path := filepath.Join(a.root, ".sessions", "health.json")
-	if noSymlinks(a.root, path) == nil {
-		atomicWrite(path, encode(states), 0600)
+		unlock, err := a.waitLock("health")
+		if err != nil {
+			return
+		}
+		defer unlock()
+		current, err := os.Stat(dir)
+		if err != nil || !os.SameFile(original, current) {
+			return
+		}
+		states := a.health()
+		for _, r := range rows {
+			if !states[r.id()].Checked.After(checked) {
+				states[r.id()] = accountHealth{State: r.State, Checked: checked}
+			}
+		}
+		path := filepath.Join(dir, "health.json")
+		if noSymlinks(a.root, path) == nil {
+			atomicWrite(path, encode(states), 0600)
+		}
 	}
 }
 

@@ -342,11 +342,10 @@ func (a *app) execute(tool string, args []string) error {
 		_, err = a.nativeRunContext(context.Background(), tool, args, false, map[string]string{"GH_TOKEN": token, "GH_HOST": host})
 		return err
 	}
-	root, extra, finish, err := a.accountRuntime(m)
+	extra, finish, err := a.accountRuntime(m)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(root)
 	_, runErr := a.nativeRunContext(context.Background(), tool, args, false, extra)
 	if err = finish(); err != nil {
 		return err
@@ -361,16 +360,25 @@ func (a *app) credentialLock(key string) (func(), error) {
 
 // One account owns its mutable refresh state. GitHub callers receive an access
 // token after this short operation, so long workflow watches do not serialize.
-func (a *app) accountRuntime(m member) (string, map[string]string, func() error, error) {
+func (a *app) accountRuntime(m member) (map[string]string, func() error, error) {
 	key := m.Service + ":" + m.Account
 	if m.Service == "github" {
 		key = "github"
 	}
 	unlock, err := a.credentialLock(key)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, nil, err
 	}
-	fail := func(err error) (string, map[string]string, func() error, error) { unlock(); return "", nil, nil, err }
+	root, cleanup, err := a.privateRuntimeDir()
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	fail := func(err error) (map[string]string, func() error, error) {
+		cleanup()
+		unlock()
+		return nil, nil, err
+	}
 	readUnlock, err := a.credentialLock("write")
 	if err != nil {
 		return fail(err)
@@ -382,10 +390,6 @@ func (a *app) accountRuntime(m member) (string, map[string]string, func() error,
 		return fail(err)
 	}
 	selected, err := selectLogins(m.Service, state, []member{m})
-	if err != nil {
-		return fail(err)
-	}
-	root, err := a.privateRuntimeDir()
 	if err != nil {
 		return fail(err)
 	}
@@ -403,7 +407,6 @@ func (a *app) accountRuntime(m member) (string, map[string]string, func() error,
 		}
 	}
 	if err != nil {
-		os.RemoveAll(root)
 		return fail(err)
 	}
 	p := filepath.Join(root, ".secrets")
@@ -417,6 +420,7 @@ func (a *app) accountRuntime(m member) (string, map[string]string, func() error,
 	}
 	finish := func() error {
 		defer unlock()
+		defer cleanup()
 		updated, err := local.state(m.Service)
 		if err != nil {
 			return err
@@ -449,7 +453,7 @@ func (a *app) accountRuntime(m member) (string, map[string]string, func() error,
 		}
 		return currentStore.publish(publish)
 	}
-	return root, extra, finish, nil
+	return extra, finish, nil
 }
 
 func mergeCredentialState(service string, current, updated object) object {
@@ -545,11 +549,10 @@ func (a *app) githubToken(m member) (string, error) {
 	if err := a.prepareTool("gh"); err != nil {
 		return "", err
 	}
-	root, extra, finish, err := a.accountRuntime(m)
+	extra, finish, err := a.accountRuntime(m)
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(root)
 	host, user := m.github()
 	data, runErr := a.run("gh", []string{"auth", "token", "--hostname", host, "--user", user}, true, extra)
 	if err = finish(); err != nil {

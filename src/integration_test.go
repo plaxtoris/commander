@@ -67,7 +67,7 @@ func TestIntegrationNativeFixtures(t *testing.T) {
 			a.deleteSession(s)
 		}
 	})
-	if _, err = a.importPayload(payload, ""); err != nil {
+	if _, err = a.importPayload(payload); err != nil {
 		t.Fatal(err)
 	}
 	for _, service := range []string{"azure", "office", "hetzner", "gcloud"} {

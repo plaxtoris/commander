@@ -9,6 +9,10 @@ import (
 	"testing"
 )
 
+func (a *app) replaceInstallation(p profileArchive) error {
+	return a.restoreArchive(p, func(string) bool { return true })
+}
+
 func (a *app) sessionArchive(s session) (profileArchive, error) {
 	return a.archiveSessions([]session{s}, nil)
 }
@@ -89,6 +93,16 @@ func TestImportReplacesEverything(t *testing.T) {
 	saveTokenFixture(t, target, "dockerhub", tokenFixture("dockerhub", "bob"))
 	mustWrite(t, filepath.Join(target.root, ".secrets/coding/claude/local/account.json"), encode(object{"type": "native"}))
 	mustWrite(t, filepath.Join(target.root, ".secrets/coding/claude/local/native/history.jsonl"), []byte("old chat"))
+	for _, cache := range []string{
+		".secrets/.config/gcloud/access_tokens.db",
+		".secrets/.runtime/.run-abandoned/.secrets/credentials.db",
+		".sessions/0123456789abcdef01234567/codex/history.jsonl",
+	} {
+		mustWrite(t, filepath.Join(target.root, cache), []byte("other-secret"))
+	}
+	project := filepath.Join(target.root, "workspaces/work/project/uncommitted.txt")
+	mustWrite(t, project, []byte("project file"))
+	staleCheck := target.healthRecorder()
 	old := addSession(t, target, "work", ghMember("other"))
 	addSession(t, target, "private", hMember("project"))
 	mustWrite(t, filepath.Join(target.root, ".sessions", old.ID, "codex", "history.jsonl"), []byte("old chat"))
@@ -105,6 +119,13 @@ func TestImportReplacesEverything(t *testing.T) {
 
 	if err = target.replaceInstallation(payload); err != nil {
 		t.Fatal(err)
+	}
+	staleCheck([]account{{member: ghMember("other"), State: "Ready"}})
+	if len(target.health()) != 0 {
+		t.Fatal("an earlier account check recreated old profile data")
+	}
+	if data, err := os.ReadFile(project); err != nil || string(data) != "project file" {
+		t.Fatal("import touched a workspace", err)
 	}
 	if found := leftovers(t, target.root); len(found) > 0 {
 		t.Fatal("import kept local data", found)
@@ -173,6 +194,32 @@ func TestImportWaitsForOpenSessions(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(target.root, "MEMORY.md")); string(got) != "* Old preference.\n" {
 		t.Fatal("failed import changed memory")
+	}
+}
+
+func TestImportDoesNotReplaceAnActiveToolProfile(t *testing.T) {
+	a := testApp(t)
+	fixtureLogins(t, a)
+	_, finish, err := a.accountRuntime(ghMember("alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := "* New preference.\n"
+	p, err := a.archiveSessions(nil, &memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.replaceInstallation(p); err == nil {
+		t.Fatal("replaced a running tool's profile")
+	}
+	if err = finish(); err != nil {
+		t.Fatal("could not finish the running tool", err)
+	}
+	if err = a.replaceInstallation(p); err != nil {
+		t.Fatal("retry after closing the tool failed", err)
+	}
+	if state, err := newStorage(a.root).state("github"); err != nil || len(state) != 0 {
+		t.Fatal("memory only import kept old logins", err)
 	}
 }
 

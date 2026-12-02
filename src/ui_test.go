@@ -189,6 +189,7 @@ func TestInteractiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := testApp(t)
+	mustWrite(t, filepath.Join(a.root, ".secrets/.config/gh/hosts.yml"), []byte("github.com:\n  users:\n    alice:\n      oauth_token: previous-login\n"))
 	old := addSession(t, a, "imported", ghMember("old"))
 	addSession(t, a, "private")
 	mustWrite(t, filepath.Join(a.root, "MEMORY.md"), []byte("* Local preference.\n"))
@@ -196,11 +197,17 @@ func TestInteractiveImport(t *testing.T) {
 	s.wait(t, "[q] quit")
 	for _, answer := range []string{"n", "y"} {
 		s.send(t, "i")
-		s.wait(t, "archive:")
+		s.wait(t, "zip path:")
 		s.send(t, filepath.Join(filepath.Dir(archive), "comm")+"\t\r")
 		s.wait(t, "archive password:")
 		s.send(t, "fixture password\r")
-		s.wait(t, "workspaces stay. continue?")
+		s.wait(t, "delete and import?")
+		screen := terminalControls.ReplaceAllString(s.output, "")
+		for _, want := range []string{"commander.zip", "1 session, 2 accounts, memory", "permanently deletes all local", "only the contents of this archive will be restored"} {
+			if !strings.Contains(screen, want) {
+				t.Fatal("missing import detail", want)
+			}
+		}
 		s.send(t, answer)
 		if answer == "n" {
 			s.wait(t, "[q] quit")
@@ -241,7 +248,7 @@ func TestInteractiveImportPicksAnArchiveFromCommanderFolder(t *testing.T) {
 	if err := writeArchive(filepath.Join(a.root, "travel.ZIP"), payload, "fixture password", false); err != nil {
 		t.Fatal(err)
 	}
-	s := openUI(t, a.root)
+	s := openUI(t, a.root, &pty.Winsize{Rows: 14, Cols: 42})
 	s.wait(t, "[q] quit")
 	s.send(t, "i")
 	s.wait(t, "+ enter a path")
@@ -249,7 +256,7 @@ func TestInteractiveImportPicksAnArchiveFromCommanderFolder(t *testing.T) {
 		t.Fatal("picker listed an entry besides regular ZIP files")
 	}
 	s.send(t, "G\r")
-	s.wait(t, "archive:")
+	s.wait(t, "zip path:")
 	s.send(t, "\x1b")
 	s.wait(t, "[q] quit")
 	s.send(t, "i")
@@ -257,9 +264,9 @@ func TestInteractiveImportPicksAnArchiveFromCommanderFolder(t *testing.T) {
 	s.send(t, "\x1b[B\r")
 	s.wait(t, "archive password:")
 	s.send(t, "fixture password\r")
-	s.wait(t, "continue?")
+	s.wait(t, "delete and import?")
 	s.send(t, "y")
-	s.wait(t, "imported 0 sessions, 0 accounts, memory")
+	s.wait(t, "imported memory")
 	s.send(t, "q")
 	if err := s.command.Wait(); err != nil {
 		t.Fatal(err)

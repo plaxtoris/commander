@@ -146,15 +146,27 @@ func (a *app) cleanupAfterUpdate() {
 const runtimeBootAttr = "user.commander.boot"
 const runtimeMigrationAttr = "user.commander.runtime-migration"
 
-func (a *app) privateRuntimeDir() (string, error) {
+func (a *app) privateRuntimeDir() (string, func(), error) {
+	unlock, err := a.installationLock("runtime", true, true)
+	if err != nil {
+		return "", nil, err
+	}
 	parent := filepath.Join(a.root, ".secrets", ".runtime")
-	if err := noSymlinks(a.root, parent); err != nil {
-		return "", err
+	if err = noSymlinks(a.root, parent); err == nil {
+		err = os.MkdirAll(parent, 0700)
 	}
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return "", err
+	var path string
+	if err == nil {
+		path, err = runtimeDir(parent, ".run-")
 	}
-	return runtimeDir(parent, ".run-")
+	if err != nil {
+		unlock()
+		return "", nil, err
+	}
+	return path, func() {
+		os.RemoveAll(path)
+		unlock()
+	}, nil
 }
 
 func (a *app) runtimeMigrated() bool {
@@ -202,7 +214,7 @@ func (a *app) pruneLegacyLocks() error {
 
 func legacyLockName(name string) bool {
 	switch name {
-	case ".coding-config.lock", ".health.lock", ".memory.lock", ".native.lock",
+	case ".runtime.lock", ".coding-config.lock", ".health.lock", ".memory.lock", ".native.lock",
 		".sessions.lock", ".setup.lock", ".tool-refresh.lock", ".update.lock", ".update-ready.lock",
 		".claude-tool.lock", ".codex-tool.lock", ".pi-tool.lock":
 		return true

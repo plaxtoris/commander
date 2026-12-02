@@ -115,12 +115,11 @@ func TestCredentialRefreshAcrossAccountsDoesNotRace(t *testing.T) {
 		wg.Add(1)
 		go func(m member) {
 			defer wg.Done()
-			root, _, finish, err := a.accountRuntime(m)
+			_, finish, err := a.accountRuntime(m)
 			if err != nil {
 				results <- err
 				return
 			}
-			defer os.RemoveAll(root)
 			results <- finish()
 		}(m)
 	}

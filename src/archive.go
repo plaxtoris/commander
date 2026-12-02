@@ -8,12 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -27,8 +28,8 @@ const maxArchive = 256 << 20
 const archiveEntry = "commander-profile.json"
 const azureClient = "04b07795-8ddb-461a-bbee-02f9e1bf7b46"
 
-var errFormat = errors.New("unsupported or incomplete login data; sign in again before exporting")
-var errConflict = errors.New("an imported login conflicts with a saved login; existing data was not changed")
+var errFormat = errors.New("unsupported or incomplete login data")
+var errConflict = errors.New("conflicting records for the same login")
 
 type object = map[string]any
 
@@ -628,43 +629,122 @@ func encodeCloudLogins(records object) ([]byte, error) {
 	return data, nil
 }
 
-// Retirable reports whether publish may remove the directory of a session or
-// an agent login.
-func retirable(path string) bool {
-	p := strings.Split(path, "/")
-	switch {
-	case len(p) == 2 && p[0] == ".sessions":
-		return sessionID.MatchString(p[1])
-	case len(p) == 4 && p[0] == ".secrets" && p[1] == "coding":
-		return codingService(p[2]) && codingLabel.MatchString(p[3])
+// Stage the complete profile before retiring the old one. Installation lock
+// files keep their inodes while the session and credential stores change.
+func (a *app) replaceProfile(files map[string][]byte, retired []session) (err error) {
+	stage, err := os.MkdirTemp(a.root, ".import-")
+	if err != nil {
+		return err
 	}
-	return false
-}
-
-// Publish writes files, removes those mapped to nil and retires session or
-// agent login directories. A failure restores the previous state.
-func (s *storage) publish(files map[string][]byte, retired ...string) error {
-	if len(files) == 0 && len(retired) == 0 {
-		return nil
-	}
-	paths := make([]string, 0, len(files))
-	for name := range files {
-		paths = append(paths, name)
-	}
-	sort.Strings(paths)
-	for _, name := range paths {
-		path := filepath.ToSlash(name)
-		login, private := strings.CutPrefix(path, ".secrets/")
-		if path != "MEMORY.md" && !sessionFile.MatchString(path) && !(private && (login == codingConfigFile || nativeFiles[login] || codingFile(login))) {
-			return errFormat
+	cleanup := true
+	defer func() {
+		if cleanup {
+			if failure := os.RemoveAll(stage); failure != nil {
+				if err == nil {
+					err = fmt.Errorf("profile imported, but old data could not be removed from %s: %w", stage, failure)
+				} else {
+					err = errors.Join(err, failure)
+				}
+			}
 		}
-		if err := noSymlinks(s.root, filepath.Join(s.root, name)); err != nil {
+	}()
+	for _, dir := range []string{".sessions", ".secrets", "previous/.secrets"} {
+		if err := os.MkdirAll(filepath.Join(stage, dir), 0700); err != nil {
 			return err
 		}
 	}
-	for _, name := range retired {
-		path := filepath.ToSlash(name)
-		if !retirable(path) {
+	for name, data := range files {
+		login, private := strings.CutPrefix(name, ".secrets/")
+		if name != "MEMORY.md" && !sessionFile.MatchString(name) && !(private && (login == codingConfigFile || nativeFiles[login] || codingFile(login))) {
+			return errFormat
+		}
+		path := filepath.Join(stage, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			return err
+		}
+	}
+	// Swap complete provider directories so native caches go with their logins.
+	paths := map[string]bool{".sessions": true, "MEMORY.md": true, ".secrets/.runtime": true}
+	for _, base := range []string{a.root, stage} {
+		dir := filepath.Join(base, ".secrets")
+		if err := noSymlinks(base, dir); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name != ".locks" && !legacyLockName(name) {
+				paths[filepath.Join(".secrets", name)] = true
+			}
+		}
+	}
+	names := slices.Sorted(maps.Keys(paths))
+	for _, name := range names {
+		if err := noSymlinks(a.root, filepath.Join(a.root, name)); err != nil {
+			return err
+		}
+	}
+	scoped := *a
+	for _, s := range retired {
+		scoped.session = &s
+		if err := scoped.removeSessionContainers(); err != nil {
+			return err
+		}
+		if err := scoped.stopBridge(); err != nil {
+			return err
+		}
+	}
+	unlock, err := a.lock("runtime")
+	if err != nil {
+		return errors.New("a native tool is running. close it and retry import")
+	}
+	defer unlock()
+	var undo []func() error
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, restore := range slices.Backward(undo) {
+			if failure := restore(); failure != nil {
+				cleanup = false
+				err = errors.Join(err, fmt.Errorf("restore failed. recovery data in %s: %w", stage, failure))
+			}
+		}
+	}()
+	move := func(from, to string) error {
+		if err := os.Rename(from, to); err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		undo = append(undo, func() error { return os.Rename(to, from) })
+		return nil
+	}
+	for _, name := range names {
+		live := filepath.Join(a.root, name)
+		if err := move(live, filepath.Join(stage, "previous", name)); err != nil {
+			return err
+		}
+		if err := move(filepath.Join(stage, name), live); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Native refreshes update individual login files while the tools are running.
+func (s *storage) publish(files map[string][]byte) error {
+	paths := slices.Sorted(maps.Keys(files))
+	for _, name := range paths {
+		login, ok := strings.CutPrefix(name, ".secrets/")
+		if !ok || !nativeFiles[login] {
 			return errFormat
 		}
 		if err := noSymlinks(s.root, filepath.Join(s.root, name)); err != nil {
@@ -677,10 +757,7 @@ func (s *storage) publish(files map[string][]byte, retired ...string) error {
 	}
 	defer os.RemoveAll(stage)
 	for i, name := range paths {
-		if files[name] == nil {
-			continue
-		}
-		if err = os.WriteFile(filepath.Join(stage, fmt.Sprint(i)), files[name], 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(stage, fmt.Sprint(i)), files[name], 0600); err != nil {
 			return err
 		}
 	}
@@ -690,58 +767,25 @@ func (s *storage) publish(files map[string][]byte, retired ...string) error {
 			return err
 		}
 		if !bytes.Equal(before, now) || (before == nil) != (now == nil) {
-			return errors.New("login files changed during import; retry after native commands finish")
+			return errors.New("login files changed during update. retry after native commands finish")
 		}
-	}
-	changed := []string{}
-	moved := []string{}
-	rollback := func() {
-		for i := len(changed) - 1; i >= 0; i-- {
-			name := changed[i]
-			path := filepath.Join(s.root, name)
-			if before := s.originals[name]; before != nil {
-				atomicWrite(path, before, 0600)
-			} else {
-				os.Remove(path)
-				if sessionFile.MatchString(filepath.ToSlash(name)) {
-					os.Remove(filepath.Dir(path))
-				}
-			}
-		}
-		for i := len(moved) - 1; i >= 0; i-- {
-			dir := filepath.Join(s.root, moved[i])
-			// A replaced agent login may have left its new, now empty directory.
-			os.Remove(dir)
-			os.Rename(filepath.Join(stage, fmt.Sprint("retired-", i)), dir)
-		}
-	}
-	for i, name := range retired {
-		if err = os.Rename(filepath.Join(s.root, name), filepath.Join(stage, fmt.Sprint("retired-", i))); err != nil {
-			rollback()
-			return err
-		}
-		moved = append(moved, name)
 	}
 	for i, name := range paths {
 		path := filepath.Join(s.root, name)
-		if files[name] == nil {
-			if err = os.Remove(path); err == nil {
-				changed = append(changed, name)
-			} else if !os.IsNotExist(err) {
-				rollback()
-				return err
+		if err = os.MkdirAll(filepath.Dir(path), 0700); err == nil {
+			err = os.Rename(filepath.Join(stage, fmt.Sprint(i)), path)
+		}
+		if err != nil {
+			for _, name := range paths[:i] {
+				path := filepath.Join(s.root, name)
+				if before := s.originals[name]; before != nil {
+					atomicWrite(path, before, 0600)
+				} else {
+					os.Remove(path)
+				}
 			}
-			continue
-		}
-		if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			rollback()
 			return err
 		}
-		if err = os.Rename(filepath.Join(stage, fmt.Sprint(i)), path); err != nil {
-			rollback()
-			return err
-		}
-		changed = append(changed, name)
 	}
 	return nil
 }
