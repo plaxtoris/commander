@@ -749,6 +749,12 @@ func (a *app) addLogin(agentsOnly bool) ([]member, error) {
 	}
 	service, mode, _ := strings.Cut(action, " ")
 	a.clearHeading(serviceName(service))
+	var google tokenLogin
+	if service == "google" {
+		if google, err = a.signInGoogle(nil); err != nil {
+			return nil, err
+		}
+	}
 	unlock, err := a.lock("native")
 	if err != nil {
 		return nil, err
@@ -771,7 +777,12 @@ func (a *app) addLogin(agentsOnly bool) ([]member, error) {
 			return nil, err
 		}
 	}
-	if err = a.login(service); err != nil {
+	if service == "google" {
+		err = a.saveGoogle(google)
+	} else {
+		err = a.login(service)
+	}
+	if err != nil {
 		return nil, err
 	}
 	// The native lock already excludes status checks and account runtimes.
@@ -808,12 +819,21 @@ func (a *app) reconnect(m member) error {
 	if m.Service == "github" {
 		return a.reconnectGitHub(m)
 	}
+	var google tokenLogin
+	var err error
+	if m.Service == "google" {
+		if google, err = a.signInGoogle(&m); err != nil {
+			return err
+		}
+	}
 	unlock, err := a.lock("native")
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if tokenService(m.Service) {
+	if m.Service == "google" {
+		err = a.saveGoogle(google)
+	} else if tokenService(m.Service) {
 		err = a.loginToken(m.Service, &m)
 	} else {
 		_, err = a.connectCoding(m.Service, m.Account)

@@ -150,6 +150,7 @@ Work
   commander container ID -- COMMAND        runs a command in that container
   commander exec -- dockerhub whoami       verifies a built in client login
   commander exec -- confluence api PATH    calls a built in client API
+  commander exec -- google api PATH        reads and changes gmail and calendar
 
 Installation
   commander config codex|claude|pi [FILE|-] reads or replaces shared agent settings
@@ -162,7 +163,8 @@ Installation
 PROJECT is SESSION/REPO under workspaces. Outside a session shell put
 --session NAME right after commander; put --account SELECTOR there too for up
 or task when a repository has several matching GitHub logins. Services are github,
-azure, office, hetzner, gcloud, dockerhub, confluence, codex, claude and openai-compatible.
+azure, office, hetzner, gcloud, dockerhub, confluence, google, codex, claude and
+openai-compatible.
 Selections limit what trusted tools use. They grant no permission to act.
 `
 
@@ -619,7 +621,7 @@ func (a *app) lookupTool(tool string) (string, error) {
 }
 
 func (a *app) nativeRun(tool string, args []string, capture bool, extra map[string]string) ([]byte, error) {
-	if tool == "dockerhub" || tool == "confluence" {
+	if tokenService(tool) {
 		return a.tokenRun(tool, args, capture)
 	}
 	if err := a.prepareTool(tool); err != nil {
