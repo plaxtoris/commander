@@ -777,9 +777,7 @@ func (a *app) doctor() error {
 			fmt.Fprintln(a.out, "docker engine: not running · needed for project containers")
 		}
 	}
-	for _, service := range tokenServices {
-		fmt.Fprintln(a.out, service+": built in")
-	}
+	fmt.Fprintln(a.out, "dockerhub: built in\nconfluence: built in")
 	if failed {
 		return errors.New("run ./commander setup to finish installing tools")
 	}

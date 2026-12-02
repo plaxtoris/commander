@@ -14,11 +14,11 @@ import (
 	"unicode/utf8"
 )
 
-var services = []string{"codex", "claude", "litellm", "github", "azure", "office", "hetzner", "gcloud", "dockerhub", "confluence", "google"}
-var serviceTools = map[string]string{"github": "gh", "azure": "az", "office": "m365", "hetzner": "hcloud", "gcloud": "gcloud", "dockerhub": "dockerhub", "confluence": "confluence", "google": "google"}
+var services = []string{"codex", "claude", "litellm", "github", "azure", "office", "hetzner", "gcloud", "dockerhub", "confluence"}
+var serviceTools = map[string]string{"github": "gh", "azure": "az", "office": "m365", "hetzner": "hcloud", "gcloud": "gcloud", "dockerhub": "dockerhub", "confluence": "confluence"}
 
 func serviceName(service string) string {
-	if name := map[string]string{"litellm": "openai-compatible", "github": "github", "azure": "azure", "office": "microsoft 365", "hetzner": "hetzner", "gcloud": "google cloud", "dockerhub": "dockerhub", "confluence": "confluence", "google": "gmail and calendar"}[service]; name != "" {
+	if name := map[string]string{"litellm": "openai-compatible", "github": "github", "azure": "azure", "office": "microsoft 365", "hetzner": "hetzner", "gcloud": "google cloud", "dockerhub": "dockerhub", "confluence": "confluence"}[service]; name != "" {
 		return name
 	}
 	return service

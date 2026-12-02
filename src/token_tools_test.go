@@ -50,12 +50,6 @@ func tokenFixture(service, user string) tokenLogin {
 		c.API = c.Site + "/wiki"
 		c.Identity = "account-" + user
 	}
-	if service == "google" {
-		c.User = user + "@gmail.com"
-		c.Identity = c.User
-		c.Client = "123456789012-fixture.apps.googleusercontent.com"
-		c.Secret = "fixture-client-secret"
-	}
 	return c
 }
 func saveTokenFixture(t *testing.T, a *app, service string, records ...tokenLogin) {
@@ -198,7 +192,7 @@ func TestConfluenceIdentityChangeBlocksAction(t *testing.T) {
 func TestTokenArchiveRelocationAndDeletion(t *testing.T) {
 	a := testApp(t)
 	members := []member{}
-	for _, service := range []string{"dockerhub", "confluence", "google"} {
+	for _, service := range []string{"dockerhub", "confluence"} {
 		c := tokenFixture(service, "alice")
 		saveTokenFixture(t, a, service, c, tokenFixture(service, "other"))
 		members = append(members, c.member(service))
@@ -233,7 +227,7 @@ func TestTokenArchiveRelocationAndDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.session = &s
-	for _, service := range []string{"dockerhub", "confluence", "google"} {
+	for _, service := range []string{"dockerhub", "confluence"} {
 		got, err := b.selectedToken(service, "")
 		if err != nil || !reflect.DeepEqual(got, tokenFixture(service, "alice")) {
 			t.Fatal("relocation lost login", err)

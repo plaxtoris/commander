@@ -631,7 +631,7 @@ func (a *app) admin() *app {
 func (a *app) sessionBin() string { return filepath.Join(a.root, ".sessions", "bin") }
 
 func sessionTools() []string {
-	return append(append([]string{}, managedTools...), tokenServices...)
+	return append(append([]string{}, managedTools...), "dockerhub", "confluence")
 }
 
 func (a *app) wrapper(tool, selector string) []byte {

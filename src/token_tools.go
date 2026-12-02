@@ -17,17 +17,14 @@ import (
 	"time"
 )
 
-// The small HTTP CLIs share Commander's private storage and session scope.
+// The two small HTTP CLIs share Commander's private storage and session scope.
 // Tokens never appear in command arguments, diagnostics or account listings.
-// Google keeps its refresh token in Token and its OAuth client beside it.
 type tokenLogin struct {
 	User     string `json:"user"`
 	Token    string `json:"token"`
 	Site     string `json:"site,omitempty"`
 	API      string `json:"api,omitempty"`
 	Identity string `json:"identity"`
-	Client   string `json:"client,omitempty"`
-	Secret   string `json:"secret,omitempty"`
 }
 
 var serviceHTTP = &http.Client{
@@ -35,9 +32,7 @@ var serviceHTTP = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-var tokenServices = []string{"dockerhub", "confluence", "google"}
-
-func tokenService(service string) bool { return contains(tokenServices, service) }
+func tokenService(service string) bool { return service == "dockerhub" || service == "confluence" }
 func tokenFile(service string) string  { return ".config/commander/" + service + ".json" }
 
 func (c tokenLogin) member(service string) member {
@@ -61,12 +56,6 @@ func cloudSite(value string) (string, error) {
 
 func (c tokenLogin) valid(service string) bool {
 	if c.User == "" || !printable(c.User, 320) || strings.TrimSpace(c.User) != c.User || c.Token == "" || !printable(c.Token, 8192) || c.Identity == "" || !printable(c.Identity, 1024) {
-		return false
-	}
-	if service == "google" {
-		return c.validGoogle()
-	}
-	if c.Client != "" || c.Secret != "" {
 		return false
 	}
 	if service == "dockerhub" {
@@ -194,9 +183,6 @@ func (c tokenLogin) authorization() string {
 var errTokenIdentity = errors.New("account identity changed; reconnect this account")
 
 func (c tokenLogin) verify(service string) (string, error) {
-	if service == "google" {
-		return c.googleAccess()
-	}
 	if service == "dockerhub" {
 		// Docker authenticates the username/PAT pair before issuing a bearer token.
 		data, err := requestService("POST", "https://hub.docker.com/v2/auth/token", "", encode(object{"identifier": c.User, "secret": c.Token}))
@@ -345,21 +331,14 @@ func apiEndpoint(service, path string) (string, error) {
 			return "", errors.New("invalid API path")
 		}
 	}
-	switch service {
-	case "confluence":
+	if service == "confluence" {
 		u.Path = strings.TrimPrefix(u.Path, "/wiki")
 		u.RawPath = ""
 		if !strings.HasPrefix(u.Path, "/rest/api/") && !strings.HasPrefix(u.Path, "/api/v2/") {
 			return "", errors.New("use /api/v2/ or /rest/api/ for Confluence")
 		}
-	case "google":
-		if !strings.HasPrefix(u.Path, "/gmail/v1/users/me/") && !strings.HasPrefix(u.Path, "/calendar/v3/") || strings.HasSuffix(u.Path, "/") || strings.Contains(u.Path, ";") {
-			return "", errors.New("use /gmail/v1/users/me/ or /calendar/v3/ for Google")
-		}
-	default:
-		if !strings.HasPrefix(u.Path, "/v2/namespaces/") {
-			return "", errors.New("use /v2/namespaces/ for Docker Hub repositories and tags")
-		}
+	} else if !strings.HasPrefix(u.Path, "/v2/namespaces/") {
+		return "", errors.New("use /v2/namespaces/ for Docker Hub repositories and tags")
 	}
 	return u.String(), nil
 }
@@ -396,16 +375,11 @@ func (a *app) tokenRun(service string, args []string, capture bool) ([]byte, err
 		return nil, err
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintf(&out, "%s · commander built-in cli\n\n  whoami [--account ACCOUNT]\n  api PATH [-X METHOD] [--input FILE|-] [--account ACCOUNT]\n\nuses the session selection. add logins in the commander menu.\n", serviceName(service))
-		switch service {
-		case "dockerhub":
+		fmt.Fprintf(&out, "%s · commander built-in cli\n\n  whoami [--account ACCOUNT]\n  api PATH [-X METHOD] [--input FILE|-] [--account ACCOUNT]\n\nuses the session selection. add tokens in the commander menu.\n", serviceName(service))
+		if service == "dockerhub" {
 			fmt.Fprint(&out, "  docker [--account ACCOUNT] -- DOCKER_ARGS\n\n")
 			fmt.Fprintln(&out, "example: api /v2/namespaces/USERNAME/repositories")
-		case "google":
-			fmt.Fprint(&out, "sending mail, guest invitations and calendar sharing are turned off.\n\n")
-			fmt.Fprintln(&out, "example: api '/gmail/v1/users/me/messages?q=is:unread&maxResults=10'")
-			fmt.Fprintln(&out, "example: api '/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&timeMin=2026-01-01T00:00:00Z'")
-		default:
+		} else {
 			fmt.Fprintln(&out, "example: api /api/v2/pages?limit=10")
 		}
 		return emit(out.Bytes())
@@ -474,29 +448,16 @@ func (a *app) tokenRun(service string, args []string, capture bool) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	if service == "google" && command == "api" {
-		if path, body, err = googleRequest(method, path, body, c.User); err != nil {
-			return nil, err
-		}
-	}
 	auth, err := c.verify(service)
 	if err != nil {
 		return nil, err
-	}
-	if service == "google" && command == "api" {
-		if err = googleShared(method, path, c.User, auth); err != nil {
-			return nil, err
-		}
 	}
 	if command == "whoami" {
 		return emit(encode(object{"service": service, "account": c.User, "context": c.Site, "identity": c.Identity}))
 	}
 	base := c.API
-	switch service {
-	case "dockerhub":
+	if service == "dockerhub" {
 		base = "https://hub.docker.com"
-	case "google":
-		base = googleBase(path)
 	}
 	data, err := requestService(method, base+path, auth, body)
 	if err != nil {
