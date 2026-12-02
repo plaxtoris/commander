@@ -225,6 +225,30 @@ fi`, tc.agent, tc.settings, tc.path, tc.path, tc.path, verify)
 	}
 }
 
+func TestAgentHomeSharesAccountSSH(t *testing.T) {
+	account, home := t.TempDir(), t.TempDir()
+	if err := linkSSH(home, account); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".ssh")); !os.IsNotExist(err) {
+		t.Fatal("linked a missing SSH folder", err)
+	}
+	config := filepath.Join(account, ".ssh", "config")
+	mustWrite(t, config, []byte("Host laptop\n"))
+	if err := linkSSH(home, account); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(home, ".ssh", "config")); err != nil || string(got) != "Host laptop\n" {
+		t.Fatalf("agent SSH config = %q: %v", got, err)
+	}
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(config); err != nil {
+		t.Fatal("removing the agent home deleted the account SSH folder", err)
+	}
+}
+
 func TestConcurrentCodexProfiles(t *testing.T) {
 	a := testApp(t)
 	m := member{Service: "codex", Account: "work", Key: jsonKey("work")}

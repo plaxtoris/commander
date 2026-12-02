@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -269,6 +270,11 @@ func (a *app) runAgent(m member, args []string) error {
 		return err
 	}
 	defer os.RemoveAll(home)
+	if account, err := user.Current(); err == nil {
+		if err = linkSSH(home, account.HomeDir); err != nil {
+			return err
+		}
+	}
 	release, err := a.nativeLoginLock(m, true)
 	if err != nil {
 		return err
@@ -407,6 +413,17 @@ func applyClaudeSettings(shared, before, after string) (string, error) {
 		return shared, nil
 	}
 	return string(encode(settings)), nil
+}
+
+// Agents get a private HOME, while OpenSSH reads .ssh from the account home.
+// Link that folder so agents and other tools find the same SSH config at ~/.ssh.
+// Removing the agent home deletes only the link.
+func linkSSH(home, accountHome string) error {
+	dir := filepath.Join(accountHome, ".ssh")
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil
+	}
+	return os.Symlink(dir, filepath.Join(home, ".ssh"))
 }
 
 // Codex indexes conversations by their absolute rollout paths. Keep its native

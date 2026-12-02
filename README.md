@@ -34,6 +34,7 @@ chmod +x commander && ./commander
 - **Start.** One agent account opens directly. With several, pick the login
   you want. An OpenAI compatible endpoint opens in Pi. Model, effort and
   keyboard shortcuts belong to the native agent. Exiting returns to Commander.
+  Each agent gets a private home that still shows your `~/.ssh` folder.
 - **New session.** Name it, highlight an agent account and press enter to start.
   Use space to select several agents. Open `accounts & repos` for GitHub
   logins, organizations and repositories. Codex starts with approvals and sandboxing disabled. Pi trusts project files
