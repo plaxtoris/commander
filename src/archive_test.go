@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"database/sql"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,7 +80,7 @@ func TestProfileArchiveRoundTripAllServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := testApp(t)
-	name, err := target.importPayload(restored, "")
+	name, err := target.importPayload(restored)
 	if err != nil || name != "work" {
 		t.Fatal(name, err)
 	}
@@ -99,45 +98,8 @@ func TestProfileArchiveRoundTripAllServices(t *testing.T) {
 	if info.Mode().Perm() != 0600 {
 		t.Fatal("archive permissions", info.Mode())
 	}
-	if _, err = target.importPayload(restored, ""); err != nil {
+	if _, err = target.importPayload(restored); err != nil {
 		t.Fatal("could not replace existing session", err)
-	}
-}
-
-func TestArchiveMergePreservesDefaultsAndRejectsConflicts(t *testing.T) {
-	source := testApp(t)
-	fixtureLogins(t, source)
-	payload, err := source.exportPayload("incoming", []member{ghMember("alice"), hMember("project")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := testApp(t)
-	existing := addSession(t, target, "existing", ghMember("other"))
-	mustWrite(t, filepath.Join(target.root, ".secrets/.config/gh/hosts.yml"), encode(object{"github.com": object{"user": "other", "oauth_token": "other-secret", "users": object{"other": object{"oauth_token": "other-secret"}}}}))
-	if _, err = target.importPayload(payload, ""); err != nil {
-		t.Fatal(err)
-	}
-	if s, err := target.readSession(existing.ID); err != nil || !bytes.Equal(encode(s), encode(existing)) {
-		t.Fatal("import changed an existing session", s, err)
-	}
-	state, err := newStorage(target.root).state("github")
-	if err != nil || obj(state["github.com"])["user"] != "other" {
-		t.Fatal("switched native default", err)
-	}
-	if _, err = target.importPayload(payload, "shared"); err != nil {
-		t.Fatal("identical logins should be reusable", err)
-	}
-	changed := payload
-	json.Unmarshal(encode(payload), &changed)
-	obj(obj(obj(changed.Logins["github"]["github.com"])["users"])["alice"])["oauth_token"] = "different-secret"
-	// Keep the selected native representation internally consistent.
-	obj(changed.Logins["github"]["github.com"])["oauth_token"] = "different-secret"
-	before, _ := target.sessions()
-	if _, err = target.importPayload(changed, "conflict"); err == nil {
-		t.Fatal("accepted conflicting credential")
-	}
-	if after, _ := target.sessions(); !reflect.DeepEqual(before, after) {
-		t.Fatal("failed import changed sessions")
 	}
 }
 
@@ -149,7 +111,7 @@ func TestArchiveRejectsExtraAccountsAndAgentPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	obj(obj(payload.Logins["github"]["github.com"])["users"])["intruder"] = object{"oauth_token": "hidden"}
-	if _, err = testApp(t).importPayload(payload, ""); err == nil {
+	if _, err = testApp(t).importPayload(payload); err == nil {
 		t.Fatal("accepted extra account")
 	}
 	store := newStorage(a.root)
@@ -277,7 +239,7 @@ func TestRefreshableGitHubLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := testApp(t)
-	if _, err = b.importPayload(payload, ""); err != nil {
+	if _, err = b.importPayload(payload); err != nil {
 		t.Fatal(err)
 	}
 	again, err := b.exportPayload("work", []member{m})
@@ -291,23 +253,10 @@ func (a *app) exportPayload(name string, members []member) (profileArchive, erro
 	return a.sessionArchive(session{Name: name, Accounts: members, Repositories: []string{}})
 }
 
-func (a *app) importPayload(payload profileArchive, rename string) (string, error) {
-	p, err := normalizeArchive(payload)
-	if err != nil {
-		return "", err
-	}
-	if len(p.Profile.Profiles) != 1 {
-		return "", errFormat
-	}
+func (a *app) importPayload(payload profileArchive) (string, error) {
 	name := ""
-	for n := range p.Profile.Profiles {
+	for n := range payload.Profile.Profiles {
 		name = n
 	}
-	if rename != "" {
-		p.Profile.Profiles[rename], p.Profile.Scopes[rename] = p.Profile.Profiles[name], p.Profile.Scopes[name]
-		delete(p.Profile.Profiles, name)
-		delete(p.Profile.Scopes, name)
-		name = rename
-	}
-	return name, a.importSelected(p, importSelection{Accounts: p.Accounts, Sessions: []string{name}})
+	return name, a.replaceInstallation(payload)
 }

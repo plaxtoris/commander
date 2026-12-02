@@ -118,11 +118,7 @@ func TestSharedAgentConfig(t *testing.T) {
 	if err = writeAgentConfig(t, target, "pi", `{"old":true}`); err != nil {
 		t.Fatal(err)
 	}
-	selection, err := target.importChoices(snapshot, func(string) bool { return false })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = target.importSelected(snapshot, selection); err != nil {
+	if err = target.replaceInstallation(snapshot); err != nil {
 		t.Fatal(err)
 	}
 	for _, original := range sessions {
@@ -134,17 +130,6 @@ func TestSharedAgentConfig(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(target.root, "MEMORY.md")); err != nil || string(got) != memory {
 		t.Fatal("round trip lost memory", err)
 	}
-	// Imports from older Commander versions have no settings to replace.
-	snapshot.CodingConfigs = nil
-	if err = target.importSelected(snapshot, selection); err != nil {
-		t.Fatal(err)
-	}
-	// A partial archive replaces only the agents it carries.
-	snapshot.CodingConfigs = codingConfigs{"pi": `{"defaultModel":"new-model"}`}
-	if err = target.importSelected(snapshot, selection); err != nil {
-		t.Fatal(err)
-	}
-	configs["pi"] = snapshot.CodingConfigs["pi"]
 	got, err := newStorage(target.root).codingConfigs()
 	if err != nil || !bytes.Equal(encode(got), encode(configs)) {
 		t.Fatalf("imported settings = %v, want %v: %v", got, configs, err)
@@ -155,6 +140,14 @@ func TestSharedAgentConfig(t *testing.T) {
 	got, err = newStorage(target.root).codingConfigs()
 	if err != nil || len(got) != 2 || got["pi"] != "" {
 		t.Fatalf("settings after clear = %v: %v", got, err)
+	}
+	// The archive's settings replace every local agent setting.
+	snapshot.CodingConfigs = codingConfigs{"pi": `{"defaultModel":"new-model"}`}
+	if err = target.replaceInstallation(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = newStorage(target.root).codingConfigs(); err != nil || !bytes.Equal(encode(got), encode(snapshot.CodingConfigs)) {
+		t.Fatalf("replaced settings = %v: %v", got, err)
 	}
 }
 
@@ -323,7 +316,7 @@ func TestCodingAccountIsolationAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := testApp(t)
-	if err = target.importSelected(p, importSelection{Accounts: s.Accounts, Sessions: []string{s.Name}}); err != nil {
+	if err = target.replaceInstallation(p); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = target.findSession(s.Name); err != nil {
@@ -361,11 +354,11 @@ func TestCodingAccountIsolationAndArchive(t *testing.T) {
 	if err := a.deleteLogin(m); err == nil {
 		t.Fatal("removed an active native login")
 	}
-	if err := a.importSelected(p, importSelection{Accounts: s.Accounts, Replace: map[string]bool{m.id(): true}}); err == nil {
+	if err := a.replaceInstallation(p); err == nil {
 		t.Fatal("replaced an active native login")
 	}
 	release()
-	if err := a.importSelected(p, importSelection{Accounts: s.Accounts, Replace: map[string]bool{m.id(): true}}); err != nil {
+	if err := a.replaceInstallation(p); err != nil {
 		t.Fatal(err)
 	}
 	vars := a.codingEnv(m, first, first)

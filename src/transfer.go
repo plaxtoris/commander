@@ -6,16 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 )
-
-// Replace holds the account IDs whose existing login may be replaced.
-type importSelection struct {
-	Accounts []member
-	Sessions []string
-	Replace  map[string]bool
-}
 
 func hasLogin(service string, state object, m member) bool {
 	if codingService(service) || tokenService(service) || service == "gcloud" {
@@ -45,17 +37,6 @@ func hasLogin(service string, state object, m member) bool {
 		}
 	}
 	return false
-}
-
-// LoginConflict reports whether importing m would replace different saved
-// login data.
-func loginConflict(service string, current, incoming object, m member) (bool, error) {
-	next, err := selectLogins(service, incoming, []member{m})
-	if err != nil {
-		return false, err
-	}
-	old, oldErr := selectLogins(service, current, []member{m})
-	return hasLogin(service, current, m) && (oldErr != nil || !reflect.DeepEqual(old, next)), nil
 }
 
 func normalizeArchive(p profileArchive) (profileArchive, error) {
@@ -152,125 +133,86 @@ func (a *app) archiveSessions(sessions []session, memory *string) (profileArchiv
 	return normalizeArchive(p)
 }
 
-func (a *app) importSelected(payload profileArchive, selection importSelection) error {
+var errEmptyArchive = errors.New("the archive holds no session, memory or agent settings")
+
+func (p profileArchive) empty() bool {
+	return len(p.Profile.Profiles) == 0 && p.Memory == nil && len(p.CodingConfigs) == 0
+}
+
+// SessionAccounts lists the archived logins its sessions use. Older archives
+// may also hold loose accounts.
+func (p profileArchive) sessionAccounts() []member {
+	archived := map[string]member{}
+	for _, m := range p.Accounts {
+		archived[m.id()] = m
+	}
+	var result []member
+	for _, members := range p.Profile.Profiles {
+		for _, m := range members {
+			if m, ok := archived[m.id()]; ok {
+				result = append(result, m)
+				delete(archived, m.id())
+			}
+		}
+	}
+	return result
+}
+
+// ReplaceInstallation deletes every session, login, login name, memory and
+// agent setting and stores the archive in their place. Workspaces and tools
+// stay.
+func (a *app) replaceInstallation(payload profileArchive) error {
 	p, err := normalizeArchive(payload)
 	if err != nil {
 		return err
 	}
-	allowed := map[string]member{}
-	for _, m := range p.Accounts {
-		allowed[m.id()] = m
-	}
-	for _, m := range selection.Accounts {
-		if want, ok := allowed[m.id()]; !ok || want.id() != m.id() || want.Account != m.Account || want.Context != m.Context {
-			return errors.New("account was not in the archive")
-		}
-	}
-	store := newStorage(a.root)
-	files := map[string][]byte{}
-	if len(p.LoginNames) > 0 {
-		names, err := store.loginNames()
-		if err != nil {
-			return err
-		}
-		changed := false
-		for _, m := range selection.Accounts {
-			id := m.id()
-			if name := p.LoginNames[id]; name != "" && names[id] == "" {
-				names[id], changed = name, true
-			}
-		}
-		if changed {
-			files[filepath.Join(".secrets", loginNamesFile)] = encode(names)
-		}
-	}
-	grouped := map[string][]member{}
-	for _, m := range selection.Accounts {
-		grouped[m.Service] = append(grouped[m.Service], m)
-	}
-	for service, members := range grouped {
-		current, err := store.state(service, members...)
-		if err != nil {
-			return err
-		}
-		incoming, err := selectLogins(service, p.Logins[service], members)
-		if err != nil {
-			return err
-		}
-		for _, m := range members {
-			conflict, err := loginConflict(service, current, incoming, m)
-			if err != nil {
-				return err
-			}
-			if conflict && !selection.Replace[m.id()] {
-				return errConflict
-			}
-			if codingService(service) {
-				if !conflict && hasLogin(service, current, m) {
-					delete(incoming, m.selector())
-					continue
-				}
-				unlock, err := a.nativeLoginLock(m, false)
-				if err != nil {
-					return err
-				}
-				defer unlock()
-			}
-		}
-		merged := incoming
-		if !codingService(service) {
-			merged = mergeCredentialState(service, current, incoming)
-		}
-		encoded, err := encodeLogins(service, merged)
-		if err != nil {
-			return err
-		}
-		for name, data := range encoded {
-			if _, err = store.read(name); err != nil {
-				return err
-			}
-			files[filepath.Join(".secrets", name)] = data
-		}
-	}
-	if len(p.CodingConfigs) > 0 {
-		unlock, err := a.waitLock("coding-config")
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		configs, err := store.codingConfigs()
-		if err != nil {
-			return err
-		}
-		for agent, data := range p.CodingConfigs {
-			configs[agent] = data
-		}
-		files[filepath.Join(".secrets", codingConfigFile)] = encode(configs)
-	}
-	if p.Memory != nil {
-		unlock, err := a.waitLock("memory")
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		path := filepath.Join(a.root, "MEMORY.md")
-		if err = noSymlinks(a.root, path); err != nil {
-			return err
-		}
-		if store.originals["MEMORY.md"], err = os.ReadFile(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		files["MEMORY.md"] = []byte(*p.Memory)
+	if p.empty() {
+		return errEmptyArchive
 	}
 	existing, err := a.sessions()
 	if err != nil {
 		return err
 	}
+	var retired []string
+	for _, s := range existing {
+		unlock, err := a.sessionLock(s.ID, false, false)
+		if err != nil {
+			return fmt.Errorf("session %s is in use; close it and import again", s.Name)
+		}
+		defer unlock()
+		retired = append(retired, filepath.Join(".sessions", s.ID))
+	}
+	for service := range credentialFiles {
+		dirs, err := os.ReadDir(filepath.Join(a.root, ".secrets", "coding", service))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		for _, d := range dirs {
+			if !d.IsDir() || !codingLabel.MatchString(d.Name()) {
+				continue
+			}
+			unlock, err := a.nativeLoginLock(member{Service: service, Key: jsonKey(d.Name()), Account: d.Name()}, false)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			retired = append(retired, filepath.Join(".secrets", "coding", service, d.Name()))
+		}
+	}
+	store := newStorage(a.root)
+	files := map[string][]byte{}
+	for name := range nativeFiles {
+		if _, err = store.read(name); err != nil {
+			return err
+		}
+		files[filepath.Join(".secrets", name)] = nil
+	}
+	if len(p.LoginNames) > 0 {
+		files[filepath.Join(".secrets", loginNamesFile)] = encode(p.LoginNames)
+	}
 	taken := map[string]bool{}
-	var retired []session
-	for _, name := range selection.Sessions {
-		members, ok := p.Profile.Profiles[name]
-		if !ok || taken[strings.ToLower(name)] {
+	for name, members := range p.Profile.Profiles {
+		if taken[strings.ToLower(name)] {
 			return errFormat
 		}
 		taken[strings.ToLower(name)] = true
@@ -282,20 +224,54 @@ func (a *app) importSelected(payload profileArchive, selection importSelection) 
 		if err = s.validate(); err != nil {
 			return err
 		}
-		for _, old := range existing {
-			if strings.EqualFold(old.Name, name) {
-				unlock, err := a.sessionLock(old.ID, false, false)
-				if err != nil {
-					return fmt.Errorf("session %s is in use; close it and retry import", old.Name)
-				}
-				defer unlock()
-				retired = append(retired, old)
-			}
-		}
 		files[filepath.Join(".sessions", s.ID, "session.json")] = encode(s)
 	}
-	var remove []string
-	for _, old := range retired {
+	used := map[string][]member{}
+	for _, m := range p.sessionAccounts() {
+		used[m.Service] = append(used[m.Service], m)
+	}
+	for service, members := range used {
+		state, err := selectLogins(service, p.Logins[service], members)
+		if err != nil {
+			return err
+		}
+		encoded, err := encodeLogins(service, state)
+		if err != nil {
+			return err
+		}
+		for name, data := range encoded {
+			files[filepath.Join(".secrets", name)] = data
+		}
+	}
+	unlock, err := a.waitLock("coding-config")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err = store.read(codingConfigFile); err != nil {
+		return err
+	}
+	files[filepath.Join(".secrets", codingConfigFile)] = nil
+	if len(p.CodingConfigs) > 0 {
+		files[filepath.Join(".secrets", codingConfigFile)] = encode(p.CodingConfigs)
+	}
+	release, err := a.waitLock("memory")
+	if err != nil {
+		return err
+	}
+	defer release()
+	path := filepath.Join(a.root, "MEMORY.md")
+	if err = noSymlinks(a.root, path); err != nil {
+		return err
+	}
+	if store.originals["MEMORY.md"], err = os.ReadFile(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	files["MEMORY.md"] = nil
+	if p.Memory != nil {
+		files["MEMORY.md"] = []byte(*p.Memory)
+	}
+	for _, old := range existing {
 		scoped := *a
 		scoped.session = &old
 		if err = scoped.removeSessionContainers(); err != nil {
@@ -304,9 +280,13 @@ func (a *app) importSelected(payload profileArchive, selection importSelection) 
 		if err = scoped.stopBridge(); err != nil {
 			return err
 		}
-		remove = append(remove, old.ID)
 	}
-	return store.publish(files, remove...)
+	if err = store.publish(files, retired...); err != nil {
+		return err
+	}
+	// Saved health belongs to the replaced logins.
+	os.Remove(filepath.Join(a.root, ".sessions", "health.json"))
+	return nil
 }
 
 func (a *app) transfer(args []string) error {
@@ -508,49 +488,6 @@ func (a *app) exportSnapshot(ids []string, includeMemory bool) (profileArchive, 
 	return a.archiveSessions(sessions, memory)
 }
 
-func (a *app) importChoices(p profileArchive, confirm func(string) bool) (importSelection, error) {
-	selection := importSelection{Replace: map[string]bool{}}
-	names := []string{}
-	for name := range p.Profile.Profiles {
-		names = append(names, name)
-	}
-	if len(names) == 0 && p.Memory == nil && len(p.CodingConfigs) == 0 {
-		return selection, errors.New("the archive holds no session, memory or agent settings")
-	}
-	sort.Slice(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
-	archived := map[string]member{}
-	for _, m := range p.Accounts {
-		archived[m.id()] = m
-	}
-	store, chosen := newStorage(a.root), map[string]bool{}
-	for _, name := range names {
-		selection.Sessions = append(selection.Sessions, name)
-		for _, used := range p.Profile.Profiles[name] {
-			m, ok := archived[used.id()]
-			if !ok || chosen[m.id()] {
-				continue
-			}
-			chosen[m.id()] = true
-			current, err := store.state(m.Service, m)
-			if err != nil {
-				return selection, err
-			}
-			conflict, err := loginConflict(m.Service, current, p.Logins[m.Service], m)
-			if err != nil {
-				return selection, err
-			}
-			if conflict {
-				if !confirm("replace the existing login " + m.label() + "?") {
-					continue
-				}
-				selection.Replace[m.id()] = true
-			}
-			selection.Accounts = append(selection.Accounts, m)
-		}
-	}
-	return selection, nil
-}
-
 func (a *app) chooseImportPath() (string, error) {
 	entries, err := os.ReadDir(a.root)
 	if err != nil {
@@ -597,9 +534,11 @@ func (a *app) importArchive(path string) (string, error) {
 	if p, err = normalizeArchive(p); err != nil {
 		return "", err
 	}
-	selection, err := a.importChoices(p, a.ask)
-	if err != nil {
-		return "", err
+	if p.empty() {
+		return "", errEmptyArchive
+	}
+	if !a.ask("import replaces all sessions, logins, chats, memory and agent settings here; workspaces stay. continue?") {
+		return "", errCancelled
 	}
 	unlock, err := a.lock("native")
 	if err != nil {
@@ -610,26 +549,27 @@ func (a *app) importArchive(path string) (string, error) {
 		unlock()
 		return "", err
 	}
-	err = a.importSelected(p, selection)
+	err = a.replaceInstallation(p)
 	release()
 	unlock()
 	// GitHub's status check acquires the native login lock itself.
 	if err != nil {
 		return "", err
 	}
-	message := fmt.Sprintf("imported %s, %s", count(len(selection.Sessions), "session"), count(len(selection.Accounts), "account"))
+	accounts := p.sessionAccounts()
+	message := fmt.Sprintf("imported %s, %s", count(len(p.Profile.Profiles), "session"), count(len(accounts), "account"))
 	if p.Memory != nil {
 		message += ", memory"
 	}
 	if len(p.CodingConfigs) > 0 {
 		message += ", agent settings"
 	}
-	if len(selection.Accounts) > 0 {
+	if len(accounts) > 0 {
 		admin := a.admin()
 		if _, err = admin.run("git", []string{"--version"}, true, nil); err != nil {
 			return "", fmt.Errorf("%s; tool preparation needs attention: %w", message, err)
 		}
-		if err = attention(admin.resolve(selection.Accounts)); err != nil {
+		if err = attention(admin.resolve(accounts)); err != nil {
 			return "", fmt.Errorf("%s; %w", message, err)
 		}
 	}

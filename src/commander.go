@@ -138,7 +138,7 @@ Sessions
   commander session shell NAME             opens a shell with its selection
   commander export                         selects sessions and memory for commander.zip
   commander export SESSION                 saves a session, its logins, memory and agent settings
-  commander import [FILE.zip]              picks or opens an archive to import
+  commander import [FILE.zip]              replaces sessions, logins and memory with an archive
   commander context                        shows the session scope and selectors
   commander overview [SESSION]             checks account status
 

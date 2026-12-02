@@ -164,7 +164,7 @@ func TestImportedSessionPreparationAndRecovery(t *testing.T) {
 	}
 	a := testApp(t)
 	addSession(t, a, "existing", member{Service: "office", Key: jsonKey("unrelated"), Account: "unrelated"})
-	name, err := a.importPayload(payload, "")
+	name, err := a.importPayload(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +216,8 @@ func TestImportedSessionPreparationAndRecovery(t *testing.T) {
 	if ghDownloads.Load() != 2 || hcloudDownloads.Load() != 1 || unexpectedDownloads.Load() != 0 {
 		t.Fatal("downloaded unrelated or already prepared tools", ghDownloads.Load(), hcloudDownloads.Load(), unexpectedDownloads.Load())
 	}
-	if all, err := a.sessions(); err != nil || len(all) != 2 || all[0].Name != "existing" || len(all[0].Accounts) != 1 {
-		t.Fatal("changed existing sessions", all, err)
+	if all, err := a.sessions(); err != nil || len(all) != 1 || all[0].Name != name {
+		t.Fatal("import kept a replaced session", all, err)
 	}
 	again, err := a.exportPayload(name, members)
 	if err != nil || !reflect.DeepEqual(payload, again) {

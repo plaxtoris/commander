@@ -190,14 +190,25 @@ func TestInteractiveImport(t *testing.T) {
 	}
 	a := testApp(t)
 	old := addSession(t, a, "imported", ghMember("old"))
+	addSession(t, a, "private")
 	mustWrite(t, filepath.Join(a.root, "MEMORY.md"), []byte("* Local preference.\n"))
 	s := openUI(t, a.root)
 	s.wait(t, "[q] quit")
-	s.send(t, "i")
-	s.wait(t, "archive:")
-	s.send(t, filepath.Join(filepath.Dir(archive), "comm")+"\t\r")
-	s.wait(t, "archive password:")
-	s.send(t, "fixture password\r")
+	for _, answer := range []string{"n", "y"} {
+		s.send(t, "i")
+		s.wait(t, "archive:")
+		s.send(t, filepath.Join(filepath.Dir(archive), "comm")+"\t\r")
+		s.wait(t, "archive password:")
+		s.send(t, "fixture password\r")
+		s.wait(t, "workspaces stay. continue?")
+		s.send(t, answer)
+		if answer == "n" {
+			s.wait(t, "[q] quit")
+			if all, _ := a.sessions(); len(all) != 2 {
+				t.Fatal("declined import changed sessions", all)
+			}
+		}
+	}
 	s.wait(t, "imported 1 session, 2 accounts")
 	if strings.Contains(s.output, "fixture-secret") {
 		t.Fatal("import exposed login data")
@@ -206,8 +217,8 @@ func TestInteractiveImport(t *testing.T) {
 	if err := s.command.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if imported, err := a.findSession("imported"); err != nil || len(imported.Accounts) != 2 || imported.ID == old.ID {
-		t.Fatal(imported, err)
+	if all, err := a.sessions(); err != nil || len(all) != 1 || all[0].Name != "imported" || len(all[0].Accounts) != 2 || all[0].ID == old.ID {
+		t.Fatal("sessions were not replaced", all, err)
 	}
 	if _, err := os.Stat(filepath.Join(a.root, ".sessions", old.ID)); !os.IsNotExist(err) {
 		t.Fatal("old session state remains", err)
@@ -246,6 +257,8 @@ func TestInteractiveImportPicksAnArchiveFromCommanderFolder(t *testing.T) {
 	s.send(t, "\x1b[B\r")
 	s.wait(t, "archive password:")
 	s.send(t, "fixture password\r")
+	s.wait(t, "continue?")
+	s.send(t, "y")
 	s.wait(t, "imported 0 sessions, 0 accounts, memory")
 	s.send(t, "q")
 	if err := s.command.Wait(); err != nil {

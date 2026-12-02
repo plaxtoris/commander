@@ -42,24 +42,76 @@ func TestSessionExportIncludesSharedMemoryAndOnlySelectedLogins(t *testing.T) {
 	if _, err = source.sessionArchive(stale); err == nil || !strings.Contains(err.Error(), "gone @ github.com has no saved login") {
 		t.Fatal("export did not name the missing login", err)
 	}
+}
+
+// Leftovers lists planted local data that an import must remove.
+func leftovers(t *testing.T, root string) []string {
+	t.Helper()
+	var found []string
+	filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		data, _ := os.ReadFile(path)
+		for _, mark := range []string{"other-secret", "other-refresh", "project-secret", "fixture-secret-bob", "old chat", "Old preference", "old-model", "old name"} {
+			if bytes.Contains(data, []byte(mark)) {
+				found = append(found, mark+" in "+path)
+			}
+		}
+		return nil
+	})
+	return found
+}
+
+func TestImportReplacesEverything(t *testing.T) {
+	source := testApp(t)
+	members := fixtureLogins(t, source)
+	google := tokenFixture("google", "alice")
+	saveTokenFixture(t, source, "google", google)
+	work, err := source.newSession("work", []member{members[0], members[3], google.member("google")}, []string{"company/*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = source.renameLogin(members[0], "alice", "work code"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(source.root, "MEMORY.md"), []byte("* Keep replies concise.\n"))
+	if err = writeAgentConfig(t, source, "pi", `{"defaultModel":"new-model"}`); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := source.exportSnapshot([]string{work.ID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	target := testApp(t)
-	existing, err := target.readSession(addSession(t, target, "existing", ghMember("other")).ID)
-	if err != nil {
+	fixtureLogins(t, target)
+	saveTokenFixture(t, target, "dockerhub", tokenFixture("dockerhub", "bob"))
+	mustWrite(t, filepath.Join(target.root, ".secrets/coding/claude/local/account.json"), encode(object{"type": "native"}))
+	mustWrite(t, filepath.Join(target.root, ".secrets/coding/claude/local/native/history.jsonl"), []byte("old chat"))
+	old := addSession(t, target, "work", ghMember("other"))
+	addSession(t, target, "private", hMember("project"))
+	mustWrite(t, filepath.Join(target.root, ".sessions", old.ID, "codex", "history.jsonl"), []byte("old chat"))
+	mustWrite(t, filepath.Join(target.root, "MEMORY.md"), []byte("* Old preference.\n"))
+	if err = target.renameLogin(ghMember("other"), "other", "old name"); err != nil {
 		t.Fatal(err)
 	}
-	selection, err := target.importChoices(payload, func(q string) bool { t.Fatal("asked without a conflict:", q); return false })
-	if err != nil {
+	if err = writeAgentConfig(t, target, "codex", `model = "old-model"`); err != nil {
 		t.Fatal(err)
 	}
-	if err = target.importSelected(payload, selection); err != nil {
+	if len(leftovers(t, target.root)) == 0 {
+		t.Fatal("fixture planted no local data")
+	}
+
+	if err = target.replaceInstallation(payload); err != nil {
 		t.Fatal(err)
 	}
-	names, err := newStorage(target.root).loginNames()
-	if err != nil || !reflect.DeepEqual(names, payload.LoginNames) {
-		t.Fatal("login names did not survive import", names, err)
+	if found := leftovers(t, target.root); len(found) > 0 {
+		t.Fatal("import kept local data", found)
 	}
-	if err := target.renameLogin(members[0], "work code", "local name"); err != nil {
-		t.Fatal(err)
+	all, err := target.sessions()
+	if err != nil || len(all) != 1 || all[0].Name != "work" || all[0].ID == old.ID || !bytes.Equal(encode(all[0].Accounts), encode(work.Accounts)) || !reflect.DeepEqual(all[0].Repositories, []string{"company/*"}) {
+		t.Fatal("sessions were not replaced", all, err)
 	}
 	for _, m := range work.Accounts {
 		state, err := newStorage(target.root).state(m.Service)
@@ -72,36 +124,59 @@ func TestSessionExportIncludesSharedMemoryAndOnlySelectedLogins(t *testing.T) {
 			t.Fatal("login was not imported", m.Service, err)
 		}
 	}
-	if state, _ := newStorage(target.root).state("hetzner"); len(state) != 0 {
-		t.Fatal("imported a login outside the session")
+	if names, err := newStorage(target.root).loginNames(); err != nil || !reflect.DeepEqual(names, payload.LoginNames) {
+		t.Fatal("login names were not replaced", names, err)
 	}
-	if after, err := target.readSession(existing.ID); err != nil || !reflect.DeepEqual(existing, after) {
-		t.Fatal("changed another session", err)
+	if got, err := os.ReadFile(filepath.Join(target.root, "MEMORY.md")); err != nil || string(got) != *payload.Memory {
+		t.Fatal("memory was not replaced", err)
 	}
-	imported, err := target.findSession("work")
-	if err != nil || !reflect.DeepEqual(imported.Repositories, []string{"company/*"}) || len(imported.Accounts) != 2 || imported.Accounts[1].id() != work.Accounts[1].id() {
-		t.Fatal("session was not imported with its repositories", imported, err)
+	if got, err := newStorage(target.root).codingConfigs(); err != nil || !reflect.DeepEqual(got, payload.CodingConfigs) {
+		t.Fatal("agent settings were not replaced", got, err)
 	}
-	legacy := filepath.Join(target.root, ".sessions", imported.ID, "bin", "old-wrapper")
-	mustWrite(t, legacy, []byte("old session data"))
-	if selection, err = target.importChoices(payload, func(q string) bool { t.Fatal("asked about session collision", q); return false }); err != nil {
+	if _, err = os.Stat(filepath.Join(target.root, ".secrets/coding/claude/local")); !os.IsNotExist(err) {
+		t.Fatal("kept a local agent login", err)
+	}
+
+	// An archive without memory or settings leaves none behind.
+	payload.Memory, payload.CodingConfigs = nil, nil
+	if err = target.replaceInstallation(payload); err != nil {
 		t.Fatal(err)
 	}
-	if err = target.importSelected(payload, selection); err != nil {
-		t.Fatal(err)
+	if _, err = os.Stat(filepath.Join(target.root, "MEMORY.md")); !os.IsNotExist(err) {
+		t.Fatal("kept memory", err)
 	}
-	if replaced, err := target.findSession("work"); err != nil || replaced.ID == imported.ID {
-		t.Fatal("session was not recreated", err)
-	}
-	if names, err := newStorage(target.root).loginNames(); err != nil || names[members[0].id()] != "local name" {
-		t.Fatal("repeat import overwrote the local login name", names, err)
-	}
-	if _, err = os.Stat(filepath.Dir(filepath.Dir(legacy))); !os.IsNotExist(err) {
-		t.Fatal("old session state remains", err)
+	if got, err := newStorage(target.root).codingConfigs(); err != nil || len(got) != 0 {
+		t.Fatal("kept agent settings", got, err)
 	}
 }
 
-func TestOlderArchiveImportsMemoryAndOnlySessionLogins(t *testing.T) {
+func TestImportWaitsForOpenSessions(t *testing.T) {
+	source := testApp(t)
+	members := fixtureLogins(t, source)
+	payload, err := source.sessionArchive(session{Name: "work", Accounts: members[:1], Repositories: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := testApp(t)
+	busy := addSession(t, target, "busy")
+	mustWrite(t, filepath.Join(target.root, "MEMORY.md"), []byte("* Old preference.\n"))
+	unlock, err := target.sessionLock(busy.ID, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err = target.replaceInstallation(payload); err == nil || !strings.Contains(err.Error(), "session busy is in use") {
+		t.Fatal("replaced an open session", err)
+	}
+	if all, _ := target.sessions(); len(all) != 1 || all[0].ID != busy.ID {
+		t.Fatal("failed import changed sessions", all)
+	}
+	if got, _ := os.ReadFile(filepath.Join(target.root, "MEMORY.md")); string(got) != "* Old preference.\n" {
+		t.Fatal("failed import changed memory")
+	}
+}
+
+func TestOlderArchiveImportsOnlySessionLogins(t *testing.T) {
 	source := testApp(t)
 	members := fixtureLogins(t, source)
 	payload, err := source.sessionArchive(session{Name: "work", Accounts: members, Repositories: []string{}})
@@ -109,76 +184,20 @@ func TestOlderArchiveImportsMemoryAndOnlySessionLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Older archives could hold loose accounts beside sessions.
-	memory := "* Old preference.\n"
-	payload.Profile.Profiles["work"], payload.Memory = members[:1], &memory
+	payload.Profile.Profiles["work"] = members[:1]
 	target := testApp(t)
-	selection, err := target.importChoices(payload, func(string) bool { return true })
-	if err != nil || !reflect.DeepEqual(selection.Accounts, members[:1]) || !reflect.DeepEqual(selection.Sessions, []string{"work"}) {
-		t.Fatal("selected more than the session uses", selection, err)
-	}
-	if err = target.importSelected(payload, selection); err != nil {
+	if err = target.replaceInstallation(payload); err != nil {
 		t.Fatal(err)
 	}
-	if state, _ := newStorage(target.root).state("hetzner"); len(state) != 0 {
+	if state, _ := newStorage(target.root).state("hetzner"); len(list(state["contexts"])) != 0 {
 		t.Fatal("imported a loose account")
 	}
-	if got, err := os.ReadFile(filepath.Join(target.root, "MEMORY.md")); err != nil || string(got) != memory {
-		t.Fatal("memory was not restored", err)
-	}
 	delete(payload.Profile.Profiles, "work")
-	payload.Memory = nil
-	if _, err = target.importChoices(payload, func(string) bool { return true }); err == nil {
+	if err = target.replaceInstallation(payload); err == nil {
 		t.Fatal("accepted an archive without a session")
 	}
-}
-
-func TestImportConflictsKeepNativeDefaults(t *testing.T) {
-	source := testApp(t)
-	members := fixtureLogins(t, source)
-	payload, err := source.sessionArchive(session{Name: "work", Accounts: members, Repositories: []string{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := testApp(t)
-	fixtureLogins(t, target)
-	before := map[string]object{}
-	for _, m := range members {
-		before[m.Service], err = newStorage(target.root).state(m.Service)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	selection, err := target.importChoices(payload, func(q string) bool { t.Fatal("asked about identical logins:", q); return false })
-	if err != nil || len(selection.Accounts) != len(members) {
-		t.Fatal("did not select the session logins", err)
-	}
-	if err = target.importSelected(payload, selection); err != nil {
-		t.Fatal(err)
-	}
-	for service, want := range before {
-		got, err := newStorage(target.root).state(service)
-		if err != nil || !reflect.DeepEqual(want, got) {
-			t.Fatal("changed native default or unrelated account", service, err)
-		}
-	}
-	host := obj(payload.Logins["github"]["github.com"])
-	host["oauth_token"] = "replacement"
-	obj(obj(host["users"])["alice"])["oauth_token"] = "replacement"
-	if target.importSelected(payload, importSelection{Accounts: members[:1]}) == nil {
-		t.Fatal("silently replaced credentials")
-	}
-	var asked []string
-	selection, err = target.importChoices(payload, func(q string) bool { asked = append(asked, q); return true })
-	if err != nil || len(asked) != 1 || !selection.Replace[members[0].id()] {
-		t.Fatal("login replacement was not confirmed", asked, err)
-	}
-	if err = target.importSelected(payload, selection); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := newStorage(target.root).state("github")
-	entry := obj(got["github.com"])
-	if entry["user"] != "other" || entry["oauth_token"] != "other-secret" {
-		t.Fatal("replacement changed another account")
+	if all, _ := target.sessions(); len(all) != 1 {
+		t.Fatal("an empty archive removed sessions")
 	}
 }
 

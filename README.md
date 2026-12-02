@@ -70,11 +70,11 @@ chmod +x commander && ./commander
   `commander session shell NAME`.
 - **Transfer.** Press `x` to choose sessions and `MEMORY.md` for the encrypted
   `commander.zip` archive. Press `i` to choose a ZIP from the Commander folder
-  or enter a path. The archive replaces local sessions with matching names
-  and replaces `MEMORY.md` if included.
+  or enter a path. After one confirmation the import deletes all local
+  sessions, logins, chats, memory and agent settings and replaces them with
+  the archive. Workspaces and tools stay. Close open session shells first.
   `commander export SESSION` also includes existing memory and shared agent settings.
-  After importing a Claude subscription on a different machine, sign in again
-  through Claude Code.
+  After an import, sign in to a Claude subscription again through Claude Code.
 - **Portable.** Commander installs the official CLIs on demand in its tools
   directory. The background check also refreshes installed tools. Active agent
   updates wait until the agent is idle. Pi lives in `tools/pi/`.
@@ -143,8 +143,8 @@ tokens per second in the status bar during a reply and the average when it
 finishes. Use `/tps` in Pi to customize the display.
 
 Encrypted exports automatically include all saved agent settings. Import replaces
-the settings for each agent included in the archive and keeps the settings for
-other agents. Use the current Commander version to open archives with settings.
+all saved agent settings with those in the archive. Use the current Commander
+version to open archives with settings.
 Use these files for preferences and manage logins through the Commander menu.
 
 ## Update cleanup

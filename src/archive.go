@@ -628,6 +628,21 @@ func encodeCloudLogins(records object) ([]byte, error) {
 	return data, nil
 }
 
+// Retirable reports whether publish may remove the directory of a session or
+// an agent login.
+func retirable(path string) bool {
+	p := strings.Split(path, "/")
+	switch {
+	case len(p) == 2 && p[0] == ".sessions":
+		return sessionID.MatchString(p[1])
+	case len(p) == 4 && p[0] == ".secrets" && p[1] == "coding":
+		return codingService(p[2]) && codingLabel.MatchString(p[3])
+	}
+	return false
+}
+
+// Publish writes files, removes those mapped to nil and retires session or
+// agent login directories. A failure restores the previous state.
 func (s *storage) publish(files map[string][]byte, retired ...string) error {
 	if len(files) == 0 && len(retired) == 0 {
 		return nil
@@ -647,12 +662,24 @@ func (s *storage) publish(files map[string][]byte, retired ...string) error {
 			return err
 		}
 	}
+	for _, name := range retired {
+		path := filepath.ToSlash(name)
+		if !retirable(path) {
+			return errFormat
+		}
+		if err := noSymlinks(s.root, filepath.Join(s.root, name)); err != nil {
+			return err
+		}
+	}
 	stage, err := os.MkdirTemp(s.root, ".import-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stage)
 	for i, name := range paths {
+		if files[name] == nil {
+			continue
+		}
 		if err = os.WriteFile(filepath.Join(stage, fmt.Sprint(i)), files[name], 0600); err != nil {
 			return err
 		}
@@ -681,28 +708,31 @@ func (s *storage) publish(files map[string][]byte, retired ...string) error {
 				}
 			}
 		}
-		for _, dir := range moved {
-			os.Rename(filepath.Join(stage, filepath.Base(dir)), dir)
+		for i := len(moved) - 1; i >= 0; i-- {
+			dir := filepath.Join(s.root, moved[i])
+			// A replaced agent login may have left its new, now empty directory.
+			os.Remove(dir)
+			os.Rename(filepath.Join(stage, fmt.Sprint("retired-", i)), dir)
 		}
 	}
-	for _, id := range retired {
-		if !sessionID.MatchString(id) {
-			rollback()
-			return errFormat
-		}
-		dir := filepath.Join(s.root, ".sessions", id)
-		if err = noSymlinks(s.root, dir); err != nil {
+	for i, name := range retired {
+		if err = os.Rename(filepath.Join(s.root, name), filepath.Join(stage, fmt.Sprint("retired-", i))); err != nil {
 			rollback()
 			return err
 		}
-		if err = os.Rename(dir, filepath.Join(stage, id)); err != nil {
-			rollback()
-			return err
-		}
-		moved = append(moved, dir)
+		moved = append(moved, name)
 	}
 	for i, name := range paths {
 		path := filepath.Join(s.root, name)
+		if files[name] == nil {
+			if err = os.Remove(path); err == nil {
+				changed = append(changed, name)
+			} else if !os.IsNotExist(err) {
+				rollback()
+				return err
+			}
+			continue
+		}
 		if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			rollback()
 			return err

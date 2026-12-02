@@ -219,7 +219,7 @@ func TestTokenArchiveRelocationAndDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := testApp(t)
-	name, err := b.importPayload(payload, "")
+	name, err := b.importPayload(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
