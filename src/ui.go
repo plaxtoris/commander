@@ -88,6 +88,15 @@ func (a *app) style(s, code string) string {
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
+// Link marks an address as one hyperlink, so it stays clickable when the
+// terminal wraps it. Terminals without hyperlinks show the plain address.
+func (a *app) link(address string) string {
+	if !a.terminal() || os.Getenv("TERM") == "dumb" {
+		return address
+	}
+	return "\x1b]8;;" + address + "\x1b\\" + address + "\x1b]8;;\x1b\\"
+}
+
 func (a *app) clear() {
 	if a.terminal() {
 		fmt.Fprint(a.out, "\x1b[H\x1b[2J")
@@ -382,9 +391,38 @@ func mark(on bool) uiSpan {
 	return uiSpan{"[ ]", "2"}
 }
 
+var errWoken = errors.New("woken")
+
+// KeyUntil reads a key, or returns errWoken once done closes first.
+func (a *app) keyUntil(done <-chan struct{}) (string, error) {
+	fd := int(a.in.Fd())
+	for done != nil {
+		select {
+		case <-done:
+			return "", errWoken
+		default:
+		}
+		var set syscall.FdSet
+		if fd >= len(set.Bits)*64 {
+			break
+		}
+		set.Bits[fd/64] |= 1 << uint(fd%64)
+		timeout := syscall.Timeval{Usec: 100000}
+		if n, _ := syscall.Select(fd+1, &set, nil, nil, &timeout); n > 0 {
+			break
+		}
+	}
+	return a.key()
+}
+
 // Prompt edits one line in place of the key hints. Tab extends the line
 // through complete when given. Escape or an empty line cancels.
 func (a *app) prompt(label, value string, complete func(string) string) (string, error) {
+	return a.promptUntil(label, value, complete, nil)
+}
+
+// PromptUntil is prompt that ends with errWoken when done closes.
+func (a *app) promptUntil(label, value string, complete func(string) string, done <-chan struct{}) (string, error) {
 	restore, err := a.raw()
 	if err != nil {
 		return "", err
@@ -398,7 +436,11 @@ func (a *app) prompt(label, value string, complete func(string) string) (string,
 			shown = append([]rune("…"), shown[len(shown)-room+1:]...)
 		}
 		fmt.Fprint(a.out, "\r\x1b[J  ", a.style(label+":", "1"), " ", string(shown), "\x1b[?25h")
-		key, err := a.key()
+		key, err := a.keyUntil(done)
+		if errors.Is(err, errWoken) {
+			fmt.Fprint(a.out, "\r\x1b[J")
+			return "", err
+		}
 		if err != nil {
 			return "", errCancelled
 		}

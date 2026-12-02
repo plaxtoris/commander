@@ -60,6 +60,12 @@ chmod +x commander && ./commander
   rejected login or retry an inconclusive check. For a missing provider account
   with no direct reconnect, enter opens the session editor. Press `c` on the
   home screen to check all session accounts.
+- **Gmail and Calendar.** Add `gmail and calendar` as an account. The first
+  time, open the shown Google page, keep desktop app, create the client and
+  download its file. Commander proposes the newest downloaded file. Then click
+  the sign in link and allow Gmail and Calendar. Agents read and change mail
+  and events with `commander exec -- google api PATH`, while sending mail,
+  guest invitations and calendar sharing stay turned off.
 - **Delete.** Press `d` on a session and confirm. To open a shell, run
   `commander session shell NAME`.
 - **Transfer.** Press `x` to choose sessions and `MEMORY.md` for the encrypted

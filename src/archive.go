@@ -83,7 +83,7 @@ var nativeFiles = map[string]bool{
 	".azure/azureProfile.json": true, ".azure/msal_token_cache.json": true,
 	".cli-m365-all-connections.json": true, ".cli-m365-connection.json": true, ".cli-m365-msal-cache.json": true,
 	".config/configstore/cli-m365-config.json": true, ".config/gcloud/credentials.db": true,
-	".config/commander/dockerhub.json": true, ".config/commander/confluence.json": true,
+	".config/commander/dockerhub.json": true, ".config/commander/confluence.json": true, ".config/commander/google.json": true,
 }
 
 func newStorage(root string) *storage { return &storage{root: root, originals: map[string][]byte{}} }
