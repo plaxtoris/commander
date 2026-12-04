@@ -24,12 +24,13 @@ func (a *app) actions(title string, actions []menuAction) (string, error) {
 	return actions[i].key, nil
 }
 
-func (a *app) menu(showUpdates bool) error {
+func (a *app) menu(showCommanderUpdate bool) error {
 	title := ""
 	if a.session != nil {
 		title = "session " + a.session.Name
 	}
 	admin := a.admin()
+	updates := func() menuUpdates { return admin.menuUpdates(showCommanderUpdate) }
 	notice, tone, focus, at := "", "", admin.lastSession(), 0
 	var checking <-chan struct{}
 	check := true
@@ -112,7 +113,7 @@ func (a *app) menu(showUpdates bool) error {
 				return err
 			}
 		}
-		key, i, err := admin.list(view{title: title, info: info, keys: keys, notice: notice, tone: tone, rows: rows, refresh: checking, showUpdates: showUpdates}, at)
+		key, i, err := admin.list(view{title: title, info: info, keys: keys, notice: notice, tone: tone, rows: rows, refresh: checking, updates: updates}, at)
 		if err != nil {
 			return err
 		}
@@ -132,7 +133,7 @@ func (a *app) menu(showUpdates bool) error {
 		case key == "q" || key == "esc":
 			admin.clear()
 			return nil
-		case key == "u" && showUpdates && a.restartReady():
+		case key == "u" && showCommanderUpdate && a.restartReady():
 			var applied bool
 			applied, err = a.applyPendingRelease()
 			if err == nil && (applied || a.runningReplaced()) {

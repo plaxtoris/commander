@@ -293,8 +293,7 @@ func (a *app) refreshPackages(tools []string) error {
 		if err := updater.prepareTool(tool); err != nil {
 			failures = append(failures, err)
 		} else if agentService(tool) != "" {
-			dir := a.packageDir(tool)
-			if version := packageVersion(dir + ".pending"); newerTool(version, packageVersion(dir)) {
+			if version := a.pendingAgentVersion(tool); version != "" {
 				fmt.Fprintf(a.errOut, "%s %s ready for the next launch after open %s sessions close.\n", tool, version, tool)
 			}
 		}

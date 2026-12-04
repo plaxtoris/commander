@@ -600,6 +600,32 @@ func TestActiveAgentDefersPackageUpdate(t *testing.T) {
 	}
 }
 
+func TestAgentActivationKeepsDownloadForRetry(t *testing.T) {
+	a := testApp(t)
+	const tool = "claude"
+	dir := a.packageDir(tool)
+	stage := t.TempDir()
+	version := a.catalog.Packages[tool]
+	for path, v := range map[string]string{dir: "0.0.1", dir + ".pending": "0.0.2", stage: version} {
+		executableFixture(t, filepath.Join(path, packageEntries[tool]), "exit 0")
+		mustWrite(t, filepath.Join(path, ".commander-version"), []byte(v))
+	}
+	blocker := dir + ".previous"
+	mustWrite(t, blocker, []byte("fixture"))
+	if err := a.publishAgentPackage(tool, stage); err == nil {
+		t.Fatal("expected activation to fail")
+	}
+	if packageVersion(dir) != "0.0.1" || a.pendingAgentVersion(tool) != version {
+		t.Fatal("failed activation lost the running or downloaded version")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.installPackage(tool); err != nil || packageVersion(dir) != version || a.pendingAgentVersion(tool) != "" {
+		t.Fatal("could not activate the download offline", err)
+	}
+}
+
 func TestAgentCanStartDuringPackageDownload(t *testing.T) {
 	a := testApp(t)
 	const tool = "claude"

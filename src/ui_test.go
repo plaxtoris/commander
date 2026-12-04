@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -345,6 +346,94 @@ func TestInteractiveExportSelectsSessionsAndMemory(t *testing.T) {
 	}
 	if _, ok := p.Profile.Profiles["private"]; ok {
 		t.Fatal("archive holds an unchecked session")
+	}
+}
+
+func TestMenuUpdateHints(t *testing.T) {
+	a := testApp(t)
+	for _, tool := range append(append([]string{}, managedTools...), "node") {
+		dir := a.packageDir(tool)
+		mustWrite(t, filepath.Join(dir, ".commander-version"), []byte("1.0.0"))
+		mustWrite(t, filepath.Join(dir+".pending", ".commander-version"), []byte("2.0.0"))
+	}
+	if got := a.menuUpdates(true); got.restart || len(got.agents) != 0 {
+		t.Fatal("incomplete or ordinary tools produced a restart hint", got)
+	}
+	for _, tool := range []string{"codex", "claude", "pi", "m365"} {
+		executableFixture(t, filepath.Join(a.packageDir(tool)+".pending", packageEntries[tool]), "exit 0")
+	}
+	codex := filepath.Join(a.packageDir("codex")+".pending", ".commander-version")
+	for _, version := range []string{"1.0.0", "0.9.9", "invalid"} {
+		mustWrite(t, codex, []byte(version))
+		if got := a.menuUpdates(true); !slices.Equal(got.agents, []string{"claude 2.0.0"}) {
+			t.Fatal("advertised a stale version or an incomplete pi launcher", got)
+		}
+	}
+	mustWrite(t, codex, []byte("2.0.0"))
+	executableFixture(t, filepath.Join(a.packageDir("pi")+".pending", "pi"), "exit 0")
+	mustWrite(t, filepath.Join(a.root, pendingRelease, "checksums"), []byte("fixture"))
+	u := a.menuUpdates(true)
+	if !u.restart || !slices.Equal(u.agents, []string{"codex 2.0.0", "claude 2.0.0", "pi 2.0.0"}) || a.menuUpdates(false).restart {
+		t.Fatal("incorrect update actions", u)
+	}
+	for _, width := range []int{20, 40, 100} {
+		for _, room := range []int{1, 2, 8} {
+			lines := u.lines(width, room)
+			if len(lines) > room || !strings.Contains(lines[0].plain(), "[u] restart") {
+				t.Fatal("restart action does not fit", width, room, lines)
+			}
+			for _, line := range lines {
+				if textWidth(line.plain()) > width {
+					t.Fatal("update hint exceeds the terminal width", line)
+				}
+			}
+		}
+	}
+}
+
+func TestAgentUpdateInOpenMenus(t *testing.T) {
+	a := testApp(t)
+	addSession(t, a, "work")
+	wide := openUI(t, a.root)
+	narrow := openUI(t, a.root, &pty.Winsize{Rows: 20, Cols: 24})
+	for _, ui := range []*terminalSession{wide, narrow} {
+		ui.wait(t, "[q] quit")
+	}
+	dir := a.packageDir("codex")
+	entry := packageEntries["codex"]
+	executableFixture(t, filepath.Join(dir, entry), "exit 0")
+	mustWrite(t, filepath.Join(dir, ".commander-version"), []byte("0.0.1"))
+	node := a.packageDir("node")
+	executableFixture(t, filepath.Join(node, "bin/node"), "mkdir -p \"$4/"+filepath.Dir(entry)+"\" && touch \"$4/"+entry+"\"")
+	mustWrite(t, filepath.Join(node, ".commander-version"), []byte(a.catalog.Archives["node"].SHA256))
+	func() {
+		closeChat, err := a.agentLock("codex", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeChat()
+		if err := a.prepareTool("codex"); err != nil {
+			t.Fatal(err)
+		}
+		label := "codex " + a.catalog.Packages["codex"] + " ready"
+		wide.wait(t, label+"  close all its chats, then reopen")
+		narrow.wait(t, "reopen agent chats")
+		if !strings.Contains(narrow.output, label) || strings.Contains(narrow.output, "[u] restart") {
+			t.Fatal("wrong compact agent update hint", narrow.output)
+		}
+	}()
+	release, err := a.prepareAgent("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, ui := range []*terminalSession{wide, narrow} {
+		// The empty line between the build and the selection returns after activation.
+		ui.wait(t, "\r\n  \r\n  › work")
+		ui.send(t, "q")
+		if err := ui.command.Wait(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

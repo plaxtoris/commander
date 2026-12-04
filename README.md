@@ -84,9 +84,10 @@ chmod +x commander && ./commander
   directory. Use `commander update` to update Codex, Claude Code and Pi.
   In a session shell, `codex update`, `claude update` and `pi update`
   update the selected tool through Commander. The hourly check also downloads
-  new versions. If an agent is running,
-  Commander keeps the download and activates it on the next launch after
-  all chats using that agent have closed. Pi lives in `tools/pi/`.
+  new versions. Ordinary tools use the new version on their next invocation.
+  When an agent update is waiting, the home screen shows its name and version.
+  Close all chats using that agent and reopen it to use the download.
+  Pi lives in `tools/pi/`.
 
 Linux and WSL on x86_64 and aarch64 (arm64). Project containers need Docker Engine
 or Docker Desktop.

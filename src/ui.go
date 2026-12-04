@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -130,7 +131,7 @@ type view struct {
 	notice, tone      string
 	rows              []row
 	refresh           <-chan struct{}
-	showUpdates       bool
+	updates           func() menuUpdates
 }
 
 func heading(title string) uiLine {
@@ -160,27 +161,91 @@ func (a *app) clearHeading(title string) {
 	fmt.Fprint(a.out, "  ", a.renderLine(heading(title), width), "\r\n  ", a.renderLine(buildDivider(width), width), "\r\n")
 }
 
-// Release publication and activation both rename entries into the installation root.
-func watchReleases(root string) int {
-	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
-	if err == nil {
-		if _, err := unix.InotifyAddWatch(fd, root, unix.IN_MOVED_TO|unix.IN_DELETE); err == nil {
-			return fd
+type menuUpdates struct {
+	restart bool
+	agents  []string
+}
+
+func (a *app) menuUpdates(showCommanderUpdate bool) menuUpdates {
+	u := menuUpdates{restart: showCommanderUpdate && a.restartReady()}
+	for _, service := range services {
+		if tool := agents[service]; tool != "" {
+			if version := a.pendingAgentVersion(tool); version != "" {
+				u.agents = append(u.agents, tool+" "+version)
+			}
 		}
-		unix.Close(fd)
 	}
-	return -1
+	return u
+}
+
+// Releases and tool packages are published by renaming complete directories or files.
+func watchUpdates(root string) int {
+	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	if err != nil {
+		return -1
+	}
+	for _, dir := range []string{root, filepath.Join(root, "tools")} {
+		if _, err := unix.InotifyAddWatch(fd, dir, unix.IN_MOVED_TO|unix.IN_MOVED_FROM|unix.IN_DELETE); err != nil {
+			unix.Close(fd)
+			return -1
+		}
+	}
+	return fd
+}
+
+func quietHint(text string, width int) uiLine {
+	return uiLine{{strings.Repeat(" ", max(0, width-textWidth(text))) + text, "2"}}
 }
 
 func restartHint(width int) uiLine {
-	hint := "update ready  [u] restart"
+	hint := "commander update ready  [u] restart"
+	if len(hint) > width {
+		hint = "update ready  [u] restart"
+	}
 	if len(hint) > width {
 		hint = "update [u] restart"
 	}
 	if len(hint) > width {
 		hint = "[u] restart"
 	}
-	return uiLine{{strings.Repeat(" ", max(0, width-len(hint))) + hint, "2"}}
+	return quietHint(hint, width)
+}
+
+func (u menuUpdates) lines(width, rows int) []uiLine {
+	var lines []uiLine
+	if u.restart {
+		lines = append(lines, restartHint(width))
+	}
+	if len(u.agents) > 0 {
+		items := make([]string, 0, len(u.agents)+1)
+		for _, agent := range u.agents {
+			items = append(items, agent+" ready")
+		}
+		action := "close all chats for the agent, then reopen"
+		if len(u.agents) == 1 {
+			action = "close all its chats, then reopen"
+		}
+		if len(action) > width {
+			action = "reopen agent chats"
+		}
+		items = append(items, action)
+		wrapped := hints(strings.Join(items, "  "), width)
+		if len(lines)+len(wrapped) <= rows {
+			for _, line := range wrapped {
+				lines = append(lines, quietHint(line.plain(), width))
+			}
+		} else if len(lines) < rows {
+			hint := items[0]
+			if len(u.agents) > 1 {
+				hint = count(len(u.agents), "update") + " ready"
+			}
+			lines = append(lines, quietHint(hint, width))
+		}
+	}
+	if len(lines) == 0 {
+		return []uiLine{nil}
+	}
+	return lines
 }
 
 // List draws a full height screen with the key hints at the bottom and
@@ -205,11 +270,13 @@ func (a *app) list(v view, at int) (string, int, error) {
 		}
 	}
 	watchFD := -1
-	if v.showUpdates {
-		watchFD = watchReleases(a.root)
+	var updates menuUpdates
+	if v.updates != nil {
+		watchFD = watchUpdates(a.root)
 		if watchFD >= 0 {
 			defer unix.Close(watchFD)
 		}
+		updates = v.updates()
 	}
 	offset := 0
 	for {
@@ -233,24 +300,23 @@ func (a *app) list(v view, at int) (string, int, error) {
 			}
 			body = append(body, append(line, content...))
 		}
-		top := []uiLine{heading(v.title), buildDivider(limit), {}}
-		ready := v.showUpdates && a.restartReady()
-		if ready {
-			top[2] = restartHint(limit)
-		}
-		if v.notice != "" {
-			tone := v.tone
-			if tone == "" {
-				tone = "33"
-			}
-			top = append(top, uiLine{{v.notice, tone}}.wrap(limit)...)
-			top = append(top, uiLine{})
-		}
 		keys := v.keys
 		if selected >= 0 && v.rows[selected].keys != "" {
 			keys = v.rows[selected].keys
 		}
 		foot := hints(keys, limit)
+		var notice []uiLine
+		if v.notice != "" {
+			tone := v.tone
+			if tone == "" {
+				tone = "33"
+			}
+			notice = append(uiLine{{v.notice, tone}}.wrap(limit), nil)
+		}
+		top := []uiLine{heading(v.title), buildDivider(limit)}
+		hintRows := max(1, height-len(top)-len(foot)-len(notice)-min(3, len(body))-1)
+		top = append(top, updates.lines(limit, hintRows)...)
+		top = append(top, notice...)
 		room := max(1, height-len(top)-len(foot)-1)
 		// Details follow the list while it keeps room for a few rows.
 		detail := []uiLine{}
@@ -297,7 +363,7 @@ func (a *app) list(v view, at int) (string, int, error) {
 		}
 		screen.WriteString("\r")
 		fmt.Fprint(a.out, screen.String())
-		key, err := a.listKey(v, watchFD, ready)
+		key, err := a.listKey(v, watchFD, &updates)
 		if key == "redraw" {
 			continue
 		}
@@ -328,14 +394,14 @@ func (a *app) list(v view, at int) (string, int, error) {
 }
 
 // The idle home screen sleeps until input or a change in the installation.
-func (a *app) listKey(v view, watchFD int, ready bool) (string, error) {
+func (a *app) listKey(v view, watchFD int, shown *menuUpdates) (string, error) {
 	fds := []unix.PollFd{
 		{Fd: int32(a.in.Fd()), Events: unix.POLLIN},
 		{Fd: int32(watchFD), Events: unix.POLLIN},
 	}
-	for v.refresh != nil || v.showUpdates {
+	for v.refresh != nil || v.updates != nil {
 		timeout := -1
-		if v.showUpdates && watchFD < 0 {
+		if v.updates != nil && watchFD < 0 {
 			timeout = 5000 // Fall back to an occasional stat if watches are unavailable.
 		}
 		if v.refresh != nil {
@@ -356,7 +422,7 @@ func (a *app) listKey(v view, watchFD int, ready bool) (string, error) {
 		if fds[0].Revents != 0 {
 			break
 		}
-		if !v.showUpdates || watchFD >= 0 && fds[1].Revents == 0 {
+		if v.updates == nil || watchFD >= 0 && fds[1].Revents == 0 {
 			continue
 		}
 		if watchFD >= 0 {
@@ -365,7 +431,8 @@ func (a *app) listKey(v view, watchFD int, ready bool) (string, error) {
 				watchFD, fds[1].Fd = -1, -1
 			}
 		}
-		if a.restartReady() != ready {
+		if next := v.updates(); next.restart != shown.restart || !slices.Equal(next.agents, shown.agents) {
+			*shown = next
 			return "redraw", nil
 		}
 	}

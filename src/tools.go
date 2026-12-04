@@ -442,6 +442,21 @@ func packageVersion(dir string) string {
 	return string(stamp)
 }
 
+func stagedPackageVersion(dir, name string) string {
+	if version := packageVersion(dir); stableVersion.MatchString(version) && packageFilesReady(dir, name) {
+		return version
+	}
+	return ""
+}
+
+func (a *app) pendingAgentVersion(name string) string {
+	dir := a.packageDir(name)
+	if version := stagedPackageVersion(dir+".pending", name); version != "" && newerTool(version, packageVersion(dir)) {
+		return version
+	}
+	return ""
+}
+
 func (a *app) packageReady(name string) bool {
 	dir := a.packageDir(name)
 	return packageVersion(dir) == a.catalog.Packages[name] && packageFilesReady(dir, name)
@@ -459,16 +474,31 @@ func packageFilesReady(dir, name string) bool {
 
 // A running agent may keep using its installed version. Hold this lock only
 // for the final swap so that downloads never delay opening an installed agent.
-func (a *app) activateAgentPackage(name, pending string) error {
+func (a *app) publishAgentPackage(name, stage string) error {
+	dir := a.packageDir(name)
+	pending := dir + ".pending"
 	unlock, err := a.agentLock(name, false)
-	if errors.Is(err, unix.EWOULDBLOCK) && packageFilesReady(a.packageDir(name), name) {
-		return nil
+	if errors.Is(err, unix.EWOULDBLOCK) && packageFilesReady(dir, name) {
+		if stage == pending {
+			return nil
+		}
+		return replaceDirectory(stage, pending)
 	}
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return replaceDirectory(pending, a.packageDir(name))
+	if err := replaceDirectory(stage, dir); err != nil {
+		// Keep the verified download if activation failed before the swap.
+		if stage != pending && stagedPackageVersion(stage, name) == a.catalog.Packages[name] {
+			return errors.Join(err, replaceDirectory(stage, pending))
+		}
+		return err
+	}
+	if stage != pending {
+		return os.RemoveAll(pending)
+	}
+	return nil
 }
 
 func (a *app) installPackage(name string) error {
@@ -481,14 +511,14 @@ func (a *app) installPackage(name string) error {
 	}
 	isAgent := agentService(name) != ""
 	if isAgent {
-		destination += ".pending"
-		if err := noSymlinks(a.root, destination); err != nil {
+		pending := destination + ".pending"
+		if err := noSymlinks(a.root, pending); err != nil {
 			return err
 		}
-		pending := packageVersion(destination)
+		version := stagedPackageVersion(pending, name)
 		want := a.catalog.Packages[name]
-		if (pending == want || newerTool(pending, want)) && packageFilesReady(destination, name) {
-			return a.activateAgentPackage(name, destination)
+		if version == want || newerTool(version, want) {
+			return a.publishAgentPackage(name, pending)
 		}
 	}
 	dir := filepath.Join(a.root, "tools")
@@ -525,13 +555,10 @@ exec "$dir/../node/bin/node" "$dir/node_modules/@earendil-works/pi-coding-agent/
 	if err = os.WriteFile(filepath.Join(stage, ".commander-version"), []byte(a.catalog.Packages[name]), 0644); err != nil {
 		return err
 	}
-	if err := replaceDirectory(stage, destination); err != nil {
-		return err
-	}
 	if isAgent {
-		return a.activateAgentPackage(name, destination)
+		return a.publishAgentPackage(name, stage)
 	}
-	return nil
+	return replaceDirectory(stage, destination)
 }
 
 var toolDependencies = map[string][]string{
@@ -616,7 +643,7 @@ func (a *app) prepareTool(tool string) error {
 	// An open menu can outlive the background process that staged this update.
 	if agentService(tool) != "" {
 		dir := a.packageDir(tool) + ".pending"
-		if version := packageVersion(dir); newerTool(version, a.catalog.Packages[tool]) && packageFilesReady(dir, tool) {
+		if version := stagedPackageVersion(dir, tool); newerTool(version, a.catalog.Packages[tool]) {
 			a.catalog = a.catalog.copy()
 			a.catalog.Packages[tool] = version
 		}
