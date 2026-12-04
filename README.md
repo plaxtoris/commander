@@ -81,8 +81,12 @@ chmod +x commander && ./commander
   Project files and installed tools stay. Close open sessions before importing.
   Claude subscriptions require a fresh sign in through Claude Code.
 - **Portable.** Commander installs the official CLIs on demand in its tools
-  directory. The background check also refreshes installed tools. Active agent
-  updates wait until the agent is idle. Pi lives in `tools/pi/`.
+  directory. Use `commander update` to update Codex, Claude Code and Pi.
+  In a session shell, `codex update`, `claude update` and `pi update`
+  update the selected tool through Commander. The hourly check also downloads
+  new versions. If an agent is running,
+  Commander keeps the download and activates it on the next launch after
+  all chats using that agent have closed. Pi lives in `tools/pi/`.
 
 Linux and WSL on x86_64 and aarch64 (arm64). Project containers need Docker Engine
 or Docker Desktop.

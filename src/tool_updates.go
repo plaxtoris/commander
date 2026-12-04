@@ -246,15 +246,20 @@ func (a *app) refreshTools() error {
 		return nil
 	}
 	defer unlock()
+	var used []string
+	for _, tool := range managedTools {
+		if a.toolUsed(tool) {
+			used = append(used, tool)
+		}
+	}
+	return a.refreshPackages(used)
+}
+
+func (a *app) refreshPackages(tools []string) error {
 	current := a.installedCatalog(a.catalog)
 	next := current.copy()
-	used := []string{}
 	names := map[string]bool{}
-	for _, tool := range managedTools {
-		if !a.toolUsed(tool) {
-			continue
-		}
-		used = append(used, tool)
+	for _, tool := range tools {
 		for _, dep := range toolDependencies[tool] {
 			if dep != "git" {
 				names[dep] = true
@@ -284,9 +289,14 @@ func (a *app) refreshTools() error {
 	updater := *a
 	updater.catalog = next
 	updater.errOut = io.Discard
-	for _, tool := range used {
+	for _, tool := range tools {
 		if err := updater.prepareTool(tool); err != nil {
 			failures = append(failures, err)
+		} else if agentService(tool) != "" {
+			dir := a.packageDir(tool)
+			if version := packageVersion(dir + ".pending"); newerTool(version, packageVersion(dir)) {
+				fmt.Fprintf(a.errOut, "%s %s ready for the next launch after open %s sessions close.\n", tool, version, tool)
+			}
 		}
 	}
 	a.catalog = a.installedCatalog(current)

@@ -43,7 +43,7 @@ var toolCatalog = catalog{
 	Packages: map[string]string{
 		"azure": "2.92.0",
 		"m365":  "12.0.0",
-		"codex": "0.171.0", "claude": "2.1.329", "pi": "1.5.2",
+		"codex": "0.174.0", "claude": "2.1.336", "pi": "1.8.0",
 		"devcontainer": "0.90.0",
 		"python":       "3.13.18",
 	},
@@ -437,10 +437,14 @@ var packageEntries = map[string]string{
 
 func (a *app) packageDir(name string) string { return filepath.Join(a.root, "tools", name) }
 
+func packageVersion(dir string) string {
+	stamp, _ := os.ReadFile(filepath.Join(dir, ".commander-version"))
+	return string(stamp)
+}
+
 func (a *app) packageReady(name string) bool {
 	dir := a.packageDir(name)
-	stamp, _ := os.ReadFile(filepath.Join(dir, ".commander-version"))
-	return string(stamp) == a.catalog.Packages[name] && packageFilesReady(dir, name)
+	return packageVersion(dir) == a.catalog.Packages[name] && packageFilesReady(dir, name)
 }
 
 func packageFilesReady(dir, name string) bool {
@@ -455,30 +459,39 @@ func packageFilesReady(dir, name string) bool {
 
 // A running agent may keep using its installed version. Hold this lock only
 // for the final swap so that downloads never delay opening an installed agent.
-func (a *app) packageUpdateLock(name string) (func(), error) {
+func (a *app) activateAgentPackage(name, pending string) error {
 	unlock, err := a.agentLock(name, false)
 	if errors.Is(err, unix.EWOULDBLOCK) && packageFilesReady(a.packageDir(name), name) {
-		return nil, nil
+		return nil
 	}
-	return unlock, err
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return replaceDirectory(pending, a.packageDir(name))
 }
 
 func (a *app) installPackage(name string) error {
 	if a.packageReady(name) {
 		return nil
 	}
-	isAgent := agentService(name) != ""
-	if isAgent {
-		unlock, err := a.packageUpdateLock(name)
-		if err != nil || unlock == nil {
-			return err
-		}
-		unlock()
-	}
-	dir := filepath.Join(a.root, "tools")
-	if err := noSymlinks(a.root, filepath.Join(dir, name)); err != nil {
+	destination := a.packageDir(name)
+	if err := noSymlinks(a.root, destination); err != nil {
 		return err
 	}
+	isAgent := agentService(name) != ""
+	if isAgent {
+		destination += ".pending"
+		if err := noSymlinks(a.root, destination); err != nil {
+			return err
+		}
+		pending := packageVersion(destination)
+		want := a.catalog.Packages[name]
+		if (pending == want || newerTool(pending, want)) && packageFilesReady(destination, name) {
+			return a.activateAgentPackage(name, destination)
+		}
+	}
+	dir := filepath.Join(a.root, "tools")
 	stage, err := runtimeDir(dir, ".packages-")
 	if err != nil {
 		return err
@@ -512,14 +525,13 @@ exec "$dir/../node/bin/node" "$dir/node_modules/@earendil-works/pi-coding-agent/
 	if err = os.WriteFile(filepath.Join(stage, ".commander-version"), []byte(a.catalog.Packages[name]), 0644); err != nil {
 		return err
 	}
-	if isAgent {
-		unlock, err := a.packageUpdateLock(name)
-		if err != nil || unlock == nil {
-			return err
-		}
-		defer unlock()
+	if err := replaceDirectory(stage, destination); err != nil {
+		return err
 	}
-	return replaceDirectory(stage, filepath.Join(dir, name))
+	if isAgent {
+		return a.activateAgentPackage(name, destination)
+	}
+	return nil
 }
 
 var toolDependencies = map[string][]string{
@@ -599,14 +611,22 @@ func (a *app) prepareTool(tool string) error {
 	if !managed {
 		return nil
 	}
+	scoped := *a
+	a = &scoped
+	// An open menu can outlive the background process that staged this update.
+	if agentService(tool) != "" {
+		dir := a.packageDir(tool) + ".pending"
+		if version := packageVersion(dir); newerTool(version, a.catalog.Packages[tool]) && packageFilesReady(dir, tool) {
+			a.catalog = a.catalog.copy()
+			a.catalog.Packages[tool] = version
+		}
+	}
 	if a.dependenciesReady(deps) {
 		return nil
 	}
 	// A background refresh may have installed a newer version since this menu
 	// opened. Use it without waiting for unrelated installations to finish.
-	scoped := *a
-	scoped.catalog = a.installedCatalog(a.catalog)
-	a = &scoped
+	a.catalog = a.installedCatalog(a.catalog)
 	if a.dependenciesReady(deps) {
 		return nil
 	}

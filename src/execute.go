@@ -271,6 +271,14 @@ func (a *app) checkGitHub(args []string, m member) error {
 	return nil
 }
 
+// Keep extension and model updates in Pi. Only the agent itself is managed here.
+func agentSelfUpdate(tool string, args []string) bool {
+	if len(args) == 1 {
+		return args[0] == "update" || tool == "claude" && args[0] == "upgrade"
+	}
+	return tool == "pi" && len(args) == 2 && args[0] == "update" && contains([]string{"--self", "self", "pi"}, args[1])
+}
+
 func (a *app) execute(tool string, args []string) error {
 	agent := agentService(tool)
 	scopedAgent := agent != "" && !(len(args) == 1 && contains([]string{"--version", "-v", "--help", "-h"}, args[0]))
@@ -309,6 +317,13 @@ func (a *app) execute(tool string, args []string) error {
 		m, err := a.sessionAccount(agent, a.account)
 		if err != nil {
 			return err
+		}
+		if agentSelfUpdate(tool, args) {
+			if err := a.refreshPackages([]string{tool}); err != nil {
+				return err
+			}
+			fmt.Fprintf(a.out, "%s %s installed\n", tool, packageVersion(a.packageDir(tool)))
+			return nil
 		}
 		return a.runAgent(m, args)
 	}

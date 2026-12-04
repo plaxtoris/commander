@@ -103,7 +103,7 @@ func (a *app) codingEnv(m member, profile, home string) []string {
 	case "codex":
 		env = append(env, "CODEX_HOME="+profile)
 	case "claude":
-		env = append(env, "CLAUDE_CONFIG_DIR="+profile, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+		env = append(env, "CLAUDE_CONFIG_DIR="+profile, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "DISABLE_UPDATES=1")
 	case "litellm":
 		env = append(env, "PI_CODING_AGENT_DIR="+home, "PI_SKIP_VERSION_CHECK=1")
 	}

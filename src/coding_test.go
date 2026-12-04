@@ -82,6 +82,9 @@ func TestSharedAgentConfig(t *testing.T) {
 				t.Error(err)
 				return
 			}
+			if !contains(cmd.Args, "check_for_update_on_startup=false") {
+				t.Error("codex startup update check is enabled")
+			}
 			data, err := os.ReadFile(filepath.Join(profile, "config.toml"))
 			if err != nil || string(data) != configs["codex"] || !contains(cmd.Env, "COMMANDER_SESSION="+s.ID) {
 				t.Errorf("incorrect codex settings or scope: %v", err)
@@ -90,6 +93,9 @@ func TestSharedAgentConfig(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 				return
+			}
+			if !contains(cmd.Env, "DISABLE_UPDATES=1") {
+				t.Error("claude native updater is enabled")
 			}
 			var settings object
 			err = json.Unmarshal([]byte(argument(cmd.Args, "--settings")), &settings)
@@ -507,22 +513,90 @@ read -r line
 	}
 }
 
+func TestAgentSelfUpdateCommands(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		args string
+		want bool
+	}{
+		{"claude", "upgrade", true},
+		{"pi", "update --self", true},
+		{"pi", "update self", true},
+		{"pi", "update pi", true},
+		{"pi", "update --extensions", false},
+		{"pi", "update --models", false},
+		{"pi", "update npm:example", false},
+		{"codex", "update --help", false},
+		{"codex", "", false},
+	} {
+		if got := agentSelfUpdate(tc.tool, strings.Fields(tc.args)); got != tc.want {
+			t.Errorf("%s %s routed to Commander: %t", tc.tool, tc.args, got)
+		}
+	}
+}
+
 func TestActiveAgentDefersPackageUpdate(t *testing.T) {
-	a := testApp(t)
-	tool := "claude"
-	entry := filepath.Join(a.packageDir(tool), packageEntries[tool])
-	executableFixture(t, entry, "exit 0")
-	mustWrite(t, filepath.Join(a.packageDir(tool), ".commander-version"), []byte("0.0.1"))
-	release, err := a.agentLock(tool, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	if err := a.installPackage(tool); err != nil {
-		t.Fatal("update blocked an active agent", err)
-	}
-	if b, err := os.ReadFile(filepath.Join(a.packageDir(tool), ".commander-version")); err != nil || string(b) != "0.0.1" {
-		t.Fatal("replaced a running agent", err)
+	for service, tool := range agents {
+		t.Run(tool, func(t *testing.T) {
+			a := testApp(t)
+			session := addSession(t, a, "demo", member{Service: service, Account: "agent", Key: jsonKey("agent")})
+			a.session = &session
+			dir := a.packageDir(tool)
+			old := a.catalog.Packages[tool]
+			entry := packageEntries[tool]
+			executableFixture(t, filepath.Join(dir, entry), "exit 0")
+			if tool == "pi" {
+				executableFixture(t, filepath.Join(dir, "pi"), "exit 0")
+			}
+			mustWrite(t, filepath.Join(dir, ".commander-version"), []byte(old))
+			node := filepath.Join(a.packageDir("node"), "bin/node")
+			executableFixture(t, node, "mkdir -p \"$4/"+filepath.Dir(entry)+"\" && touch \"$4/"+entry+"\"")
+			mustWrite(t, filepath.Join(a.packageDir("node"), ".commander-version"), []byte(a.catalog.Archives["node"].SHA256))
+			version := "88.0.0"
+			a.latest = func(_ context.Context, name string, _ catalog) (toolRelease, error) {
+				if name == tool {
+					return toolRelease{Version: version}, nil
+				}
+				return toolRelease{}, nil
+			}
+			func() {
+				closeChat, err := a.prepareAgent(service)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeChat()
+				if err := a.execute(tool, []string{"update"}); err != nil {
+					t.Fatal(err)
+				}
+				if packageVersion(dir+".pending") != version || packageVersion(dir) != old {
+					t.Fatal("did not stage the update beside the running agent")
+				}
+				executableFixture(t, node, "exit 99")
+				closeOther, err := a.prepareAgent(service)
+				if err != nil {
+					t.Fatal("overlapping launch", err)
+				}
+				defer closeOther()
+				if packageVersion(dir) != old {
+					t.Fatal("replaced a running agent")
+				}
+				version = "89.0.0"
+				if err := a.refreshTools(); err == nil {
+					t.Fatal("missing download failure")
+				}
+			}()
+			closeChat, err := a.prepareAgent(service)
+			if err != nil {
+				t.Fatal("offline launch with the staged update", err)
+			}
+			defer closeChat()
+			if got := packageVersion(dir); got != "88.0.0" {
+				t.Fatalf("launched version %q", got)
+			}
+			if _, err := os.Stat(dir + ".pending"); !os.IsNotExist(err) {
+				t.Fatal("staged package left behind", err)
+			}
+		})
 	}
 }
 
@@ -616,7 +690,7 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 	executableFixture(t, filepath.Join(a.packageDir("node"), "bin/node"), "exit 0")
 	tmp := t.TempDir()
 	cmd, err := a.codingCommand(m, tmp, tmp, tmp, nil, "")
-	if err != nil || !contains(cmd.Args, "--approve") || !contains(cmd.Args, "--no-session") || argument(cmd.Args, "--provider") != "openai-compatible" || argument(cmd.Args, "--model") != "test-model" || !contains(cmd.Env, "COMMANDER_ENDPOINT_KEY=fixture") {
+	if err != nil || !contains(cmd.Args, "--approve") || !contains(cmd.Args, "--no-session") || argument(cmd.Args, "--provider") != "openai-compatible" || argument(cmd.Args, "--model") != "test-model" || !contains(cmd.Env, "COMMANDER_ENDPOINT_KEY=fixture") || !contains(cmd.Env, "PI_SKIP_VERSION_CHECK=1") {
 		t.Fatal("incorrect pi command", err)
 	}
 	b, err := os.ReadFile(filepath.Join(tmp, "models.json"))

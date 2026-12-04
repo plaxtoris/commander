@@ -486,7 +486,7 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 		if err := atomicWrite(filepath.Join(profile, "AGENTS.md"), []byte(context+"\n"), 0600); err != nil {
 			return nil, err
 		}
-		args = []string{"--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-c", `cli_auth_credentials_store="file"`}
+		args = []string{"--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-c", `cli_auth_credentials_store="file"`, "-c", "check_for_update_on_startup=false"}
 	case "claude":
 		record, native, err := a.readClaudeAccount(m)
 		if err != nil {
