@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -21,6 +21,19 @@ func (a *app) terminal() bool {
 	return ok && term.IsTerminal(int(a.in.Fd())) && term.IsTerminal(int(f.Fd()))
 }
 
+func (a *app) inputReady(wait time.Duration) (bool, error) {
+	fds := []unix.PollFd{{Fd: int32(a.in.Fd()), Events: unix.POLLIN}}
+	deadline := time.Now().Add(wait)
+	for wait > 0 {
+		n, err := unix.Poll(fds, int((wait+time.Millisecond-1)/time.Millisecond))
+		if err != unix.EINTR {
+			return n > 0, err
+		}
+		wait = time.Until(deadline)
+	}
+	return false, nil
+}
+
 func (a *app) key() (string, error) {
 	b := make([]byte, 1)
 	if _, err := a.in.Read(b); err != nil {
@@ -29,15 +42,11 @@ func (a *app) key() (string, error) {
 	if b[0] != 27 {
 		return string(b), nil
 	}
-	var set syscall.FdSet
-	fd := int(a.in.Fd())
-	if fd >= len(set.Bits)*64 {
-		return "escape", nil
+	ready, err := a.inputReady(50 * time.Millisecond)
+	if err != nil {
+		return "", err
 	}
-	set.Bits[fd/64] |= 1 << uint(fd%64)
-	timeout := syscall.Timeval{Usec: 50000}
-	n, _ := syscall.Select(fd+1, &set, nil, nil, &timeout)
-	if n == 0 {
+	if !ready {
 		return "escape", nil
 	}
 	if _, err := a.in.Read(b); err != nil {
@@ -462,20 +471,17 @@ var errWoken = errors.New("woken")
 
 // KeyUntil reads a key, or returns errWoken once done closes first.
 func (a *app) keyUntil(done <-chan struct{}) (string, error) {
-	fd := int(a.in.Fd())
 	for done != nil {
 		select {
 		case <-done:
 			return "", errWoken
 		default:
 		}
-		var set syscall.FdSet
-		if fd >= len(set.Bits)*64 {
-			break
+		ready, err := a.inputReady(100 * time.Millisecond)
+		if err != nil {
+			return "", err
 		}
-		set.Bits[fd/64] |= 1 << uint(fd%64)
-		timeout := syscall.Timeval{Usec: 100000}
-		if n, _ := syscall.Select(fd+1, &set, nil, nil, &timeout); n > 0 {
+		if ready {
 			break
 		}
 	}

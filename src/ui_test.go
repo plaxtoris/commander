@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +20,53 @@ import (
 	"unicode/utf8"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
+
+func TestEscapeAfterInterruptedWait(t *testing.T) {
+	input, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer writer.Close()
+	if _, err := writer.Write([]byte{27}); err != nil {
+		t.Fatal(err)
+	}
+	a := app{in: input}
+	thread := make(chan int)
+	result := make(chan string, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		thread <- unix.Gettid()
+		key, err := a.key()
+		if err != nil {
+			key = err.Error()
+		}
+		result <- key
+	}()
+	tid := <-thread
+	tick := time.NewTicker(4 * time.Millisecond)
+	defer tick.Stop()
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case key := <-result:
+			if key != "escape" {
+				t.Fatalf("read %q", key)
+			}
+			return
+		case <-tick.C:
+			// Go uses this signal to preempt threads, including during race tests.
+			if err := unix.Tgkill(os.Getpid(), tid, unix.SIGURG); err != nil && err != unix.ESRCH {
+				t.Fatal(err)
+			}
+		case <-timeout:
+			t.Fatal("escape waited for an extra key after a signal")
+		}
+	}
+}
 
 func TestBuildDivider(t *testing.T) {
 	original := buildVersion
