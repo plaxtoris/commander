@@ -299,7 +299,11 @@ func (a *app) finishTask(name string, check []string) error {
 		if len(check) == 0 {
 			return errors.New("supply a validation command")
 		}
-		command, err := a.lookupTool(check[0])
+		command := check[0]
+		if !filepath.IsAbs(command) && strings.ContainsRune(command, os.PathSeparator) {
+			command = filepath.Join(mergePath, command)
+		}
+		command, err = a.lookupTool(command)
 		if err != nil {
 			return err
 		}
@@ -429,28 +433,22 @@ func (a *app) cleanupTask(t task) error {
 			}
 		}
 	}
-	fmt.Fprintln(a.out, "integrated and removed task, temporary branches, worktree and containers:", t.Name)
+	fmt.Fprintln(a.out, "integrated and removed task:", t.Name)
 	return nil
 }
 
 func (a *app) removeTaskContainers(t task) error {
-	if a.toolUsed("docker") {
-		data, err := a.run("docker", []string{"ps", "-aq", "--filter", "label=commander.task=" + a.session.ID + "/" + t.Name}, true, nil)
-		if err != nil {
-			return err
-		}
-		if ids := strings.Fields(string(data)); len(ids) > 0 {
-			if _, err = a.run("docker", append([]string{"rm", "-f"}, ids...), false, nil); err != nil {
-				return err
-			}
-		}
-	}
 	path, err := a.containerFile(containerProjectID(t.Path))
 	if err != nil {
 		return err
 	}
-	if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if _, err = os.Lstat(path); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
 		return err
 	}
-	return nil
+	if err = a.removeContainers("commander.task=" + a.session.ID + "/" + t.Name); err != nil {
+		return fmt.Errorf("task integrated. container cleanup pending. check docker and retry task finish: %w", err)
+	}
+	return os.Remove(path)
 }

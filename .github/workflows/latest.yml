@@ -52,17 +52,43 @@ jobs:
           BUILD_STARTED_AT="$started" make build
           test "$(uname -m)" = "${{ matrix.machine }}"
           test "$("$COMMANDER" version)" = "Commander $(git rev-parse HEAD) linux/${{ matrix.arch }}"
-      - name: Fresh system Git
+      - name: Git workflow without Docker on the client
         run: |
-          docker run --rm -v "$PWD/$COMMANDER:/usr/local/bin/commander:ro" \
-            -e COMMANDER_HOME=/tmp/commander debian:bookworm-slim sh -ec '
-              ! command -v git
-              commander exec -- git --version
-              commander exec -- git init --bare /tmp/origin
-              commander exec -- git clone /tmp/origin /tmp/checkout
-              test -d /tmp/checkout/.git
-              test ! -e /tmp/commander/tools/docker
-            '
+          docker run --rm -i -v "$PWD/$COMMANDER:/usr/local/bin/commander:ro" \
+            -e COMMANDER_HOME=/tmp/commander -e DOCKER_HOST=unix:///tmp/unavailable.sock \
+            debian:bookworm-slim sh -eu <<'CHECK'
+          test ! -S /var/run/docker.sock
+          if command -v git || command -v docker; then exit 1; fi
+          commander exec -- git --version
+          project="$COMMANDER_HOME/workspaces/local/project"
+          commander exec -- git init --bare --initial-branch=main /tmp/origin
+          commander exec -- git clone /tmp/origin "$project"
+          cd "$project"
+          git config user.name Fixture
+          git config user.email fixture@example.invalid
+          git config url.file:///tmp/origin.insteadOf https://github.com/example/project.git
+          git remote set-url origin https://github.com/example/project.git
+          git commit --allow-empty -m initial
+          git push -u origin main
+          commander session new local --repos example/project
+          work=$(commander --session local task new local/project change)
+          cd "$work"
+          printf '%s\n' '#!/bin/sh' 'test -f result' > check
+          chmod +x check
+          touch result
+          git add check result
+          git commit -m change
+          expected=$(git rev-parse HEAD)
+          cd /tmp
+          commander --session local task finish change -- ./check
+          test "$(git --git-dir=/tmp/origin rev-parse main)" = "$expected"
+          test -f "$project/result"
+          test ! -e "$work"
+          test -z "$(commander --session local task list)"
+          commander session delete local
+          test ! -e "$COMMANDER_HOME/tools/docker"
+          test ! -e "$COMMANDER_HOME/tools/devcontainer"
+          CHECK
       - name: Fresh setup and relocation
         run: |
           install_dir="$RUNNER_TEMP/commander-fresh"

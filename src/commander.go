@@ -149,9 +149,10 @@ Sessions
 
 Work
   commander exec [--account ID] -- TOOL    runs a tool with the selected login
+  commander task list                      lists tasks in the session
   commander task new PROJECT NAME [BASE]   creates an isolated worktree
   commander task finish NAME -- CHECK      checks, integrates and cleans up
-  commander up PROJECT                     builds and connects a trusted devcontainer
+  commander up PROJECT                     opens a trusted devcontainer using Docker
   commander container ID -- COMMAND        runs a command in that container
   commander exec -- dockerhub whoami       verifies a built in client login
   commander exec -- confluence api PATH    calls a built in client API

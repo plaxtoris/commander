@@ -595,7 +595,7 @@ func toolLabel(tool string) string {
 
 func (a *app) dependencyReady(name string) bool {
 	if name == "git" {
-		_, err := exec.LookPath("git")
+		_, err := a.lookupTool("git")
 		return err == nil
 	}
 	if name == "python" {
@@ -820,8 +820,8 @@ func (a *app) doctor() error {
 		fmt.Fprintf(a.out, "%s: %s\n", tool, clean(line))
 	}
 	if a.toolUsed("docker") {
-		if _, err := a.nativeRunContext(context.Background(), "docker", []string{"info", "--format", "{{.ServerVersion}}"}, true, nil); err != nil {
-			fmt.Fprintln(a.out, "docker engine: not running · needed for project containers")
+		if err := a.dockerEngine(); err != nil {
+			fmt.Fprintln(a.out, "docker engine: unavailable · needed for project containers")
 		}
 	}
 	for _, service := range tokenServices {

@@ -98,8 +98,18 @@ chmod +x commander && ./commander
   Close all chats using that agent and reopen it to use the download.
   Pi lives in `tools/pi/`.
 
-Linux and WSL on x86_64 and aarch64 (arm64). Project containers need Docker Engine
-or Docker Desktop.
+Commander supports Linux and WSL on x86_64 and aarch64 (arm64).
+Sessions, Git tasks and local project checks work without Docker. Follow the
+project README and run its build or test command in the workspace. Use
+`commander up SESSION/REPO` when you need the project's devcontainer. It
+requires a reachable Docker Engine and prints the command to run inside it.
+Inside that container, `commander-make dev` and `commander-make prd` run
+those product targets on the host.
+
+For parallel work, `commander task new SESSION/REPO NAME` creates a worktree.
+Commit your changes there, then run `commander task finish NAME -- CHECK`.
+Commander runs the check in the merged worktree before pushing. For example,
+use `make test` or a repository script such as `./scripts/test`.
 
 ## Shared agent settings
 
@@ -181,8 +191,9 @@ for recovery. Session command wrappers are shared by all sessions.
 
 ## Development
 
-Open this repository in its development container and run `make test` and
-`make build`, which writes one binary per machine to `dist/`. Run
+Use Go 1.27.4, Git and GNU Make on Linux or WSL, or open the development
+container. Run `make test` and `make build` to check the code and write one
+binary per architecture to `dist/`. Run
 `cd dist && ./commander` to try the build with its own sessions and logins.
 Installed tools update in the background. Rebuild to update Commander itself.
 The source lives in `src/`. Agent guidance comes from `AGENTS.template.md`,

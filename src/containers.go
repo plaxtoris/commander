@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var containerID = regexp.MustCompile(`^[a-f0-9]{24}$`)
@@ -62,6 +64,18 @@ func (a *app) readContainerProject(id string) (containerProject, error) {
 	return project, nil
 }
 
+// The daemon probe uses the same Docker endpoint as the devcontainer CLI.
+// Registry credentials are only needed when the project starts.
+func (a *app) dockerEngine() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := a.nativeRunContext(ctx, "docker", []string{"version", "--format", "{{.Server.Version}}"}, true, nil)
+	if err != nil {
+		return errors.New("docker engine unavailable. check that it is running and accessible")
+	}
+	return nil
+}
+
 func (a *app) up(project string) error {
 	if a.session == nil {
 		return errNoSession
@@ -91,26 +105,22 @@ func (a *app) up(project string) error {
 	if !a.session.allows(repositoryName(origin)) {
 		return errors.New("project is outside the session repository selection")
 	}
-	githubAccounts := 0
 	for _, m := range a.session.Accounts {
 		if m.Service == "github" {
-			githubAccounts++
+			if _, err = a.repoMember(repositoryName(origin)); err != nil {
+				return err
+			}
+			break
 		}
 	}
-	if githubAccounts > 0 {
-		if _, err = a.repoMember(repositoryName(origin)); err != nil {
-			return err
-		}
+	if err = a.prepareTool("docker"); err != nil {
+		return err
 	}
-	record := containerProject{ID: id, Project: project, Account: a.account}
+	if err = a.dockerEngine(); err != nil {
+		return err
+	}
 	path, err := a.containerFile(id)
 	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	if err = atomicWrite(path, encode(record), 0600); err != nil {
 		return err
 	}
 	bridge, err := a.startBridge()
@@ -144,6 +154,15 @@ func (a *app) up(project string) error {
 	gitConfig["GIT_CONFIG_VALUE_5"] = "ssh://git@github.com/"
 	for key, value := range gitConfig {
 		args = append(args, "--remote-env", key+"="+value)
+	}
+	// Record the project before startup so lifecycle hooks can request Git and
+	// a partially created container still needs cleanup on retry.
+	record := containerProject{ID: id, Project: project, Account: a.account}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	if err = atomicWrite(path, encode(record), 0600); err != nil {
+		return err
 	}
 	data, err := a.run("devcontainer", args, true, nil)
 	if err != nil {
@@ -179,9 +198,6 @@ git config --system --add safe.directory ` + quote(result.Workspace) + "\n"
 	}
 	record.Container = result.Container
 	record.Workspace = result.Workspace
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
 	if err = atomicWrite(path, encode(record), 0600); err != nil {
 		return err
 	}
@@ -217,7 +233,11 @@ func (a *app) removeSessionContainers() error {
 	if len(entries) == 0 {
 		return nil
 	}
-	data, err := a.run("docker", []string{"ps", "-aq", "--filter", "label=commander.session=" + a.session.ID}, true, nil)
+	return a.removeContainers("commander.session=" + a.session.ID)
+}
+
+func (a *app) removeContainers(label string) error {
+	data, err := a.run("docker", []string{"ps", "-aq", "--filter", "label=" + label}, true, nil)
 	if err != nil {
 		return err
 	}

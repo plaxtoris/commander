@@ -52,8 +52,8 @@ remembered, corrected or removed, and never claim a save that failed.
    the user asks; when one lacks an account or repository, tell the user. The
    user connects missing logins in the menu. Local work without service access
    needs no accounts.
-2. Run tools as `./commander exec -- TOOL ARGS`, adding `--account SELECTOR`
-   after `exec` when more than one login matches. From project
+2. Use `./commander exec -- TOOL ARGS` for tools that use a session login.
+   Add `--account SELECTOR` after `exec` when several logins match. From project
    folders use the absolute Commander path. A saved GitHub login for a repo
    or organization is selected automatically. Each call gets only its selected
    login; never switch a global active account. Verify identity before acting.
@@ -85,14 +85,16 @@ remembered, corrected or removed, and never claim a save that failed.
    finish again. Failed checks or conflicts keep the task. Never discard
    unfinished work, remove unrelated branches, bypass required checks or rewrite
    shared history.
-5. Start trusted projects with `./commander up <session>/<repo>`. It prints the
-   container ID for `./commander container ID -- COMMAND ARGS`; you can also
-   attach an editor. If the repository has no assigned GitHub login and
-   the session has several, put `--account USER` right after `./commander`
-   for `up` and `task`. Git
-   connects at runtime, so keep project images minimal and free of agents,
-   agent state and logins. Product `make dev` and `make prd` can run their
-   Make targets on the host through that connection.
+5. Follow the repository's build and test commands. Run them in the workspace
+   when the project supports local development and its tools are available.
+   If local tools are missing, use the project's documented devcontainer
+   when available. Start a trusted devcontainer with `./commander up PROJECT`
+   when needed or requested. It prints the ID for
+   `./commander container ID -- COMMAND`. If a required tool or Docker Engine
+   is unavailable, report which step needs it. For `up` and `task`
+   use `--account USER` after `./commander` when several GitHub logins match
+   and the repository has no assigned login. Container Git uses the session
+   at runtime. Keep agent state and logins out of project images.
 6. Credentials live in `.secrets/`. Never read, print or copy them, and never
    manage agent logins. Export and import only when the user asks.
 

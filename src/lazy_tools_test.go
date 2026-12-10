@@ -127,6 +127,22 @@ fi`, quote(log), quote(gate), quote(filepath.Join(bin, "git")), quote(chmod), qu
 	}
 }
 
+func TestGitReadinessUsesTheHostExecutable(t *testing.T) {
+	a := testApp(t)
+	if err := a.sessionWrappers(); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", a.sessionBin()+string(os.PathListSeparator)+bin)
+	if a.dependencyReady("git") {
+		t.Fatal("mistook the session wrapper for system Git")
+	}
+	executableFixture(t, filepath.Join(bin, "git"), "exit 0")
+	if !a.dependencyReady("git") {
+		t.Fatal("missed system Git behind the session wrapper")
+	}
+}
+
 func TestGitInstallerPrivilegesAndUnsupportedHost(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)

@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -62,6 +64,13 @@ func taskCommit(t *testing.T, a *app, task task, file string) {
 
 func TestConcurrentTasksIntegrateAndLeaveNoBranchesOrWorktrees(t *testing.T) {
 	a, project := taskFixture(t)
+	// An unrelated project used Docker earlier. Both Git tasks must still
+	// finish if the engine is now offline.
+	mustWrite(t, filepath.Join(a.root, "tools", ".requested", "docker"), nil)
+	a.run = func(tool string, args []string, capture bool, extra map[string]string) ([]byte, error) {
+		t.Errorf("local task invoked %s %v", tool, args)
+		return nil, errors.New("offline")
+	}
 	first := taskSession(t, a, "one")
 	second := taskSession(t, a, "two")
 	one, err := first.newTask(project, "change", "main")
@@ -202,5 +211,90 @@ func TestInterruptedIntegratedCleanupCanResume(t *testing.T) {
 				t.Fatal("branch remains", branches, err)
 			}
 		})
+	}
+}
+
+func TestTaskContainerCleanupResumesAfterEngineFailure(t *testing.T) {
+	a, project := taskFixture(t)
+	a = taskSession(t, a, "work")
+	work, err := a.newTask(project, "change", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskCommit(t, a, work, "result")
+	id := containerProjectID(work.Path)
+	record, err := a.containerFile(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Interrupted startup can leave a labelled container before its ID is saved.
+	mustWrite(t, record, encode(containerProject{ID: id, Project: work.Path}))
+	offline := true
+	removed := false
+	a.run = func(tool string, args []string, capture bool, extra map[string]string) ([]byte, error) {
+		if tool != "docker" {
+			t.Fatalf("unexpected tool %s", tool)
+		}
+		switch {
+		case slices.Equal(args, []string{"ps", "-aq", "--filter", "label=commander.task=" + a.session.ID + "/change"}):
+			if offline {
+				return nil, errors.New("engine offline")
+			}
+			return []byte("123456789abc\n"), nil
+		case slices.Equal(args, []string{"rm", "-f", "123456789abc"}):
+			removed = true
+			return nil, nil
+		default:
+			t.Fatalf("unexpected Docker command %v", args)
+			return nil, nil
+		}
+	}
+	if err = a.finishTask("change", []string{"true"}); err == nil || !strings.Contains(err.Error(), "container cleanup pending") {
+		t.Fatal("missing recovery message", err)
+	}
+	if pending, err := a.readTask("change"); err != nil || pending.Integrated == "" {
+		t.Fatal("lost integrated task", err)
+	}
+	if _, err := os.Stat(record); err != nil {
+		t.Fatal("lost container record", err)
+	}
+	offline = false
+	if err = a.finishTask("change", []string{"false"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(record); !os.IsNotExist(err) || !removed {
+		t.Fatal("cleanup failed", err)
+	}
+}
+
+func TestUpWithOfflineEngineLeavesLocalTaskUsable(t *testing.T) {
+	a, project := taskFixture(t)
+	a = taskSession(t, a, "work")
+	work, err := a.newTask(project, "local", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docker := filepath.Join(a.root, "tools", "docker")
+	executableFixture(t, filepath.Join(docker, "docker"), "exit 1")
+	mustWrite(t, filepath.Join(docker, ".commander-version"), []byte(a.catalog.Archives["docker"].SHA256))
+	if err = a.up(work.Path); err == nil || !strings.Contains(err.Error(), "engine unavailable") {
+		t.Fatal("missing engine message", err)
+	}
+	record, err := a.containerFile(containerProjectID(work.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge, err := a.bridgeDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{record, bridge, filepath.Join(a.root, "tools", "devcontainer")} {
+		if _, err = os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("offline up created %s: %v", path, err)
+		}
+	}
+	taskCommit(t, a, work, "local")
+	if err = a.finishTask(work.Name, []string{"git", "diff", "--check"}); err != nil {
+		t.Fatal(err)
 	}
 }
