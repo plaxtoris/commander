@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -270,8 +269,8 @@ func (a *app) runAgent(m member, args []string) error {
 		return err
 	}
 	defer cleanup()
-	if account, err := user.Current(); err == nil {
-		if err = linkSSH(home, account.HomeDir); err != nil {
+	if a.accountHome != "" {
+		if err = linkSSH(home, a.accountHome); err != nil {
 			return err
 		}
 	}

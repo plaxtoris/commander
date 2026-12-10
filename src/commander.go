@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -86,6 +87,7 @@ var errCancelled = errors.New("cancelled")
 
 type app struct {
 	root        string
+	accountHome string
 	localBuild  bool
 	in          *os.File
 	out, errOut io.Writer
@@ -104,6 +106,9 @@ func newApp(root string, in *os.File, out, errOut io.Writer) (*app, error) {
 		return nil, err
 	}
 	a := &app{root: root, in: in, out: out, errOut: errOut, catalog: toolCatalog}
+	if account, e := user.Current(); e == nil {
+		a.accountHome = account.HomeDir
+	}
 	a.latest = latestTool
 	a.catalog = a.installedCatalog(a.catalog)
 	a.run = a.nativeRun
@@ -136,9 +141,9 @@ Sessions
   commander session rename NAME NEW        keeps open shells, tasks and containers
   commander session delete NAME            removes it and its containers
   commander session shell NAME             opens a shell with its selection
-  commander export                         saves selected sessions and memory to commander.zip
-  commander export SESSION                 saves a session, its logins, memory and agent settings
-  commander import [FILE.zip]              deletes all local profile data and restores the archive
+  commander export                         saves selected sessions, memory and optional ~/.ssh
+  commander export SESSION                 saves a session, logins, memory, agent settings and optional ~/.ssh
+  commander import [FILE.zip]              replaces local profile data when included, optionally restores ~/.ssh
   commander context                        shows the session scope and selectors
   commander overview [SESSION]             checks account status
 

@@ -73,12 +73,21 @@ chmod +x commander && ./commander
   selection and enter to save. The archive includes logins for the selected
   sessions and all shared agent settings. For one session, use
   `commander export SESSION` to save `SESSION.zip` in the current folder.
+  To migrate SSH, check `~/.ssh (includes private keys)`. The box starts empty.
+  Commander includes the user's SSH files, subdirectories and relative links
+  within that folder. It skips absolute or external links, sockets and other
+  special files. The top level `~/.ssh` must be a directory.
 - **Import.** Press `i` to choose a ZIP or enter its path, then enter its
   password. Commander shows the filename and contents. Confirm once with `y`
   to permanently delete every local session, login, chat history, memory and
   shared agent setting. Only the data in that ZIP is restored. This also
   applies to an archive containing just one session or just memory.
-  Project files and installed tools stay. Close open sessions before importing.
+  Use the current Commander version to open a ZIP containing SSH.
+  Check `restore ~/.ssh` on the confirmation screen
+  to add missing files and overwrite matching ones. Other SSH files stay in
+  place. An archive containing only SSH restores only that folder.
+  Project files and installed tools stay. Close open sessions before importing
+  profile data.
   Claude subscriptions require a fresh sign in through Claude Code.
 - **Portable.** Commander installs the official CLIs on demand in its tools
   directory. Use `commander update` to update Codex, Claude Code and Pi.

@@ -69,6 +69,7 @@ type profileArchive struct {
 	Memory        *string       `json:"memory,omitempty"`
 	CodingConfigs codingConfigs `json:"codingConfigs,omitempty"`
 	LoginNames    loginNames    `json:"loginNames,omitempty"`
+	SSH           *sshArchive   `json:"ssh,omitempty"`
 }
 
 var sessionFile = regexp.MustCompile(`^\.sessions/[a-f0-9]{24}/session\.json$`)
@@ -631,7 +632,7 @@ func encodeCloudLogins(records object) ([]byte, error) {
 
 // Stage the complete profile before retiring the old one. Installation lock
 // files keep their inodes while the session and credential stores change.
-func (a *app) replaceProfile(files map[string][]byte, retired []session) (err error) {
+func (a *app) replaceProfile(files map[string][]byte, retired []session, ssh *sshArchive) (err error) {
 	stage, err := os.MkdirTemp(a.root, ".import-")
 	if err != nil {
 		return err
@@ -735,6 +736,14 @@ func (a *app) replaceProfile(files map[string][]byte, retired []session) (err er
 		if err := move(filepath.Join(stage, name), live); err != nil {
 			return err
 		}
+	}
+	if ssh != nil {
+		err := ssh.restore(a.sshDir())
+		if errors.Is(err, errSSHRestored) {
+			// SSH was committed. Report the cleanup failure with the profile intact.
+			undo = nil
+		}
+		return err
 	}
 	return nil
 }
@@ -883,5 +892,5 @@ func readArchive(path, password string) (profileArchive, error) {
 	if decoder.Decode(&trailing) != io.EOF {
 		return payload, invalid
 	}
-	return payload, nil
+	return normalizeArchive(payload)
 }

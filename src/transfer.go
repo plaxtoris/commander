@@ -48,6 +48,11 @@ func normalizeArchive(p profileArchive) (profileArchive, error) {
 			return p, err
 		}
 	}
+	if p.SSH != nil {
+		if err := p.SSH.validate(); err != nil {
+			return p, err
+		}
+	}
 	if err := p.CodingConfigs.validate(); err != nil {
 		return p, err
 	}
@@ -134,10 +139,14 @@ func (a *app) archiveSessions(sessions []session, memory *string) (profileArchiv
 	return normalizeArchive(p)
 }
 
-var errEmptyArchive = errors.New("the archive holds no session, memory or agent settings")
+var errEmptyArchive = errors.New("the archive is empty")
+
+func (p profileArchive) hasProfile() bool {
+	return len(p.Profile.Profiles) > 0 || p.Memory != nil || len(p.CodingConfigs) > 0
+}
 
 func (p profileArchive) empty() bool {
-	return len(p.Profile.Profiles) == 0 && p.Memory == nil && len(p.CodingConfigs) == 0
+	return !p.hasProfile() && p.SSH == nil
 }
 
 // Older archives can include logins outside the exported sessions.
@@ -167,6 +176,9 @@ func (p profileArchive) contents(accounts int) string {
 	}
 	if len(p.CodingConfigs) > 0 {
 		items = append(items, "agent settings")
+	}
+	if p.SSH != nil {
+		items = append(items, "~/.ssh")
 	}
 	return strings.Join(items, ", ")
 }
@@ -217,21 +229,17 @@ func (p profileArchive) files(accounts []member) (map[string][]byte, error) {
 	return files, nil
 }
 
-func (a *app) restoreArchive(p profileArchive, confirm func(string) bool) error {
-	p, err := normalizeArchive(p)
-	if err != nil {
-		return err
-	}
+func (a *app) restoreArchive(p profileArchive) error {
 	if p.empty() {
 		return errEmptyArchive
+	}
+	if !p.hasProfile() {
+		return p.SSH.restore(a.sshDir())
 	}
 	accounts := p.sessionAccounts()
 	files, err := p.files(accounts)
 	if err != nil {
 		return err
-	}
-	if !confirm(p.contents(len(accounts))) {
-		return errCancelled
 	}
 	unlock, err := a.lock("native")
 	if err != nil {
@@ -283,7 +291,7 @@ func (a *app) restoreArchive(p profileArchive, confirm func(string) bool) error 
 			defer unlock()
 		}
 	}
-	return a.replaceProfile(files, retired)
+	return a.replaceProfile(files, retired, p.SSH)
 }
 
 func (a *app) transfer(args []string) error {
@@ -313,7 +321,14 @@ func (a *app) transfer(args []string) error {
 			if workspaceName(s.Name) {
 				name = s.Name + ".zip"
 			}
-			message, err = a.exportArchive(name, []string{s.ID}, true)
+			includeSSH := false
+			if a.hasSSH() {
+				includeSSH, err = a.sshChoice(view{title: "export", info: name, keys: "[space] toggle  [enter] export  [esc] cancel"}, sshExportLabel, "enter")
+				if err != nil {
+					return err
+				}
+			}
+			message, err = a.exportArchive(name, []string{s.ID}, true, includeSSH)
 		}
 	}
 	a.clear()
@@ -321,6 +336,38 @@ func (a *app) transfer(args []string) error {
 		fmt.Fprintln(a.out, message)
 	}
 	return err
+}
+
+const importWarning = "this permanently deletes all local sessions, logins, chat history, memory and agent settings."
+const sshExportLabel = "~/.ssh (includes private keys)"
+
+func checkbox(label string, on bool) row {
+	box := "[ ] "
+	if on {
+		box = "[x] "
+	}
+	return row{pick: true, line: uiLine{{box + label, ""}}}
+}
+
+func (a *app) sshChoice(v view, label, confirm string) (bool, error) {
+	selected := false
+	at := len(v.rows)
+	v.rows = append(v.rows, row{})
+	for {
+		v.rows[at] = checkbox(label, selected)
+		key, _, err := a.list(v, at)
+		if err != nil {
+			return false, err
+		}
+		switch key {
+		case "esc", "q", "n":
+			return false, errCancelled
+		case "space":
+			selected = !selected
+		case confirm:
+			return selected, nil
+		}
+	}
 }
 
 func (a *app) chooseExport() (string, error) {
@@ -348,14 +395,19 @@ func (a *app) chooseExport() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	profileItems := len(names)
+	hasSSH := a.hasSSH()
+	if hasSSH {
+		names = append(names, sshExportLabel)
+	}
 	if len(names) == 0 {
 		if len(configs) > 0 {
-			return a.exportArchive(filepath.Join(a.root, "commander.zip"), nil, false)
+			return a.exportArchive(filepath.Join(a.root, "commander.zip"), nil, false, false)
 		}
 		return "", errors.New("no sessions, memory or agent settings to export")
 	}
 	selected := make([]bool, len(names))
-	for i := range selected {
+	for i := range profileItems {
 		selected[i] = true
 	}
 	at := 0
@@ -366,13 +418,13 @@ func (a *app) chooseExport() (string, error) {
 	for {
 		rows := make([]row, len(names))
 		for i, name := range names {
-			box := "[ ] "
-			if selected[i] {
-				box = "[x] "
-			}
-			rows[i] = row{pick: true, line: uiLine{{box + name, ""}}}
+			rows[i] = checkbox(name, selected[i])
 		}
-		key, i, err := a.list(view{title: "export", info: "commander.zip", keys: "[space] toggle  [a] all / none  [enter] export  [esc] cancel", notice: notice, tone: tone, rows: rows}, at)
+		keys := "[space] toggle  [a] all / none  [enter] export  [esc] cancel"
+		if hasSSH {
+			keys = "[space] toggle  [a] sessions / memory  [enter] export  [esc] cancel"
+		}
+		key, i, err := a.list(view{title: "export", info: "commander.zip", keys: keys, notice: notice, tone: tone, rows: rows}, at)
 		if err != nil {
 			return "", err
 		}
@@ -384,10 +436,10 @@ func (a *app) chooseExport() (string, error) {
 			selected[i] = !selected[i]
 		case "a":
 			all := true
-			for _, on := range selected {
+			for _, on := range selected[:profileItems] {
 				all = all && on
 			}
-			for i := range selected {
+			for i := range profileItems {
 				selected[i] = !all
 			}
 		case "enter":
@@ -398,15 +450,16 @@ func (a *app) chooseExport() (string, error) {
 				}
 			}
 			memory := hasMemory && selected[len(sessions)]
-			if len(ids) > 0 || memory || len(configs) > 0 {
-				return a.exportArchive(filepath.Join(a.root, "commander.zip"), ids, memory)
+			includeSSH := hasSSH && selected[profileItems]
+			if len(ids) > 0 || memory || len(configs) > 0 || includeSSH {
+				return a.exportArchive(filepath.Join(a.root, "commander.zip"), ids, memory, includeSSH)
 			}
 			notice = "select at least one item"
 		}
 	}
 }
 
-func (a *app) exportArchive(name string, ids []string, memory bool) (string, error) {
+func (a *app) exportArchive(name string, ids []string, memory, includeSSH bool) (string, error) {
 	path, err := filepath.Abs(name)
 	if err != nil {
 		return "", err
@@ -430,13 +483,24 @@ func (a *app) exportArchive(name string, ids []string, memory bool) (string, err
 	if err != nil {
 		return "", err
 	}
+	var skipped int
+	if includeSSH {
+		payload.SSH, skipped, err = readSSH(a.sshDir())
+		if err != nil {
+			return "", err
+		}
+	}
 	if payload.empty() {
 		return "", errors.New("no sessions, memory or agent settings to export")
 	}
 	if err = writeArchive(path, payload, password, replace); err != nil {
 		return "", err
 	}
-	return "exported " + payload.contents(len(payload.Accounts)) + " to " + clean(path), nil
+	message := "exported " + payload.contents(len(payload.Accounts)) + " to " + clean(path)
+	if skipped > 0 {
+		message += fmt.Sprintf(" (skipped %d links or special files)", skipped)
+	}
+	return message, nil
 }
 
 // Share the native lock with running tools and serialize the short snapshot
@@ -525,18 +589,43 @@ func (a *app) importArchive(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var contents string
-	err = a.restoreArchive(p, func(summary string) bool {
-		contents = summary
+	if p.empty() {
+		return "", errEmptyArchive
+	}
+	accounts := len(p.sessionAccounts())
+	summary := p.contents(accounts)
+	if p.SSH == nil {
 		a.clearHeading("import")
-		fmt.Fprintf(a.out, "\n  %s\n  %s\n\n", clean(filepath.Base(path)), contents)
-		fmt.Fprintln(a.out, "  this permanently deletes all local sessions, logins, chat history, memory and agent settings.")
+		fmt.Fprintf(a.out, "\n  %s\n  %s\n\n", clean(filepath.Base(path)), summary)
+		fmt.Fprintln(a.out, "  "+importWarning)
 		fmt.Fprintln(a.out, "  only the contents of this archive will be restored. project files and installed tools stay.")
 		fmt.Fprintln(a.out)
-		return a.ask("delete and import?")
-	})
-	if err != nil {
+		if !a.ask("delete and import?") {
+			return "", errCancelled
+		}
+	} else {
+		label := "restore ~/.ssh"
+		if a.hasSSH() {
+			label += " (replace matches)"
+		}
+		v := view{title: "import", info: clean(filepath.Base(path)), keys: "[space] toggle  [y] import  [esc] cancel", rows: []row{{line: uiLine{{summary, ""}}}}}
+		if p.hasProfile() {
+			v.notice = importWarning
+			v.keys = "[space] toggle  [y] delete and import  [esc] cancel"
+		}
+		includeSSH, err := a.sshChoice(v, label, "y")
+		if err != nil {
+			return "", err
+		}
+		if !includeSSH {
+			p.SSH = nil
+			if p.empty() {
+				return "", errCancelled
+			}
+		}
+	}
+	if err = a.restoreArchive(p); err != nil {
 		return "", err
 	}
-	return "imported " + contents, nil
+	return "imported " + p.contents(accounts), nil
 }

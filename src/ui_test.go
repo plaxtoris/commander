@@ -844,3 +844,132 @@ func accountTable(rows []account, limit int) string {
 	}
 	return strings.Join(text, "\n")
 }
+
+func TestInteractiveSSHTransfer(t *testing.T) {
+	a := testApp(t)
+	config := filepath.Join(a.sshDir(), "config")
+	mustWrite(t, config, []byte("fixture SSH config"))
+	mustWrite(t, filepath.Join(a.root, "MEMORY.md"), []byte("* Local preference.\n"))
+	s := openUI(t, a.root, &pty.Winsize{Rows: 14, Cols: 60})
+	s.wait(t, "[q] quit")
+	s.send(t, "x")
+	s.wait(t, "[ ] ~/.ssh (includes private keys)")
+	s.send(t, "a")
+	s.wait(t, "[ ] MEMORY.md")
+	s.send(t, "a")
+	s.wait(t, "[x] MEMORY.md")
+	s.send(t, "\r")
+	exportPassword := func() {
+		t.Helper()
+		s.wait(t, "archive password:")
+		s.send(t, "fixture password\r")
+		s.wait(t, "repeat archive password:")
+		s.send(t, "fixture password\r")
+	}
+	exportPassword()
+	s.wait(t, "exported memory")
+	archive := filepath.Join(a.root, "commander.zip")
+	if p, err := readArchive(archive, "fixture password"); err != nil || p.SSH != nil {
+		t.Fatal("default or bulk selection included SSH", err)
+	}
+	s.send(t, "x")
+	s.wait(t, "[ ] ~/.ssh")
+	s.send(t, "G ")
+	s.wait(t, "[x] ~/.ssh")
+	s.send(t, "\r")
+	s.wait(t, "replace commander.zip?")
+	s.send(t, "y")
+	exportPassword()
+	s.wait(t, "exported memory, ~/.ssh")
+
+	mustWrite(t, config, []byte("destination config"))
+	mustWrite(t, filepath.Join(a.sshDir(), "only-here"), []byte("destination key"))
+	for _, choice := range []string{"skip", "cancel", "restore"} {
+		s.send(t, "i")
+		s.wait(t, "+ enter a path")
+		s.send(t, "\r")
+		s.wait(t, "archive password:")
+		s.send(t, "fixture password\r")
+		s.wait(t, "[ ] restore ~/.ssh (replace matches)")
+		if choice != "skip" {
+			s.send(t, " ")
+			s.wait(t, "[x] restore ~/.ssh")
+		}
+		if choice == "cancel" {
+			s.send(t, "\x1b")
+			s.wait(t, "[q] quit")
+		} else {
+			s.send(t, "y")
+			if choice == "restore" {
+				s.wait(t, "imported memory, ~/.ssh")
+			} else {
+				s.wait(t, "imported memory")
+			}
+		}
+		want := "destination config"
+		if choice == "restore" {
+			want = "fixture SSH config"
+		}
+		if got, err := os.ReadFile(config); err != nil || string(got) != want {
+			t.Fatal("unexpected SSH import", choice, err)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(a.sshDir(), "only-here")); err != nil || string(got) != "destination key" {
+		t.Fatal("removed unrelated file", err)
+	}
+	if strings.Contains(s.output, "fixture SSH config") {
+		t.Fatal("terminal exposed SSH contents")
+	}
+	s.send(t, "q")
+	if err := s.command.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNamedSessionSSHExportAndImportOnNewPC(t *testing.T) {
+	source, target := testApp(t), testApp(t)
+	addSession(t, source, "travel")
+	mustWrite(t, filepath.Join(source.sshDir(), "key"), []byte("synthetic key"))
+	if err := os.MkdirAll(target.accountHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ui := openUICommand(t, source.root, []string{"export", "travel"}, &pty.Winsize{Rows: 10, Cols: 42})
+	ui.wait(t, "[ ] ~/.ssh (includes private keys)")
+	ui.send(t, " ")
+	ui.wait(t, "[x] ~/.ssh")
+	ui.send(t, "\r")
+	ui.wait(t, "archive password:")
+	ui.send(t, "fixture password\r")
+	ui.wait(t, "repeat archive password:")
+	ui.send(t, "fixture password\r")
+	ui.wait(t, "exported 1 session, 0 accounts, ~/.ssh")
+	if err := ui.command.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(source.root, "travel.zip")
+	for _, restore := range []bool{false, true} {
+		ui = openUICommand(t, target.root, []string{"import", archive}, &pty.Winsize{Rows: 14, Cols: 42})
+		ui.wait(t, "archive password:")
+		ui.send(t, "fixture password\r")
+		ui.wait(t, "[ ] restore ~/.ssh")
+		if strings.Contains(ui.output, "replace matches") {
+			t.Fatal("overwrite option on new PC")
+		}
+		if restore {
+			ui.send(t, " ")
+			ui.wait(t, "[x] restore ~/.ssh")
+		}
+		ui.send(t, "y")
+		ui.wait(t, "imported 1 session, 0 accounts")
+		if err := ui.command.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		if restore {
+			if data, err := os.ReadFile(filepath.Join(target.sshDir(), "key")); err != nil || string(data) != "synthetic key" {
+				t.Fatal("SSH on new PC", err)
+			}
+		} else if target.hasSSH() {
+			t.Fatal("unchecked import created ~/.ssh")
+		}
+	}
+}

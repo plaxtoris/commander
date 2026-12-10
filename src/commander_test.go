@@ -32,6 +32,7 @@ func testApp(t *testing.T) *app {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.accountHome = filepath.Join(a.root, "fixture-home")
 	if err = a.ensure(); err != nil {
 		t.Fatal(err)
 	}
@@ -459,6 +460,7 @@ func TestUIHelper(t *testing.T) {
 	if err != nil {
 		panic(err)
 	}
+	a.accountHome = filepath.Join(a.root, "fixture-home")
 	if err = a.ensure(); err != nil {
 		panic(err)
 	}
@@ -535,14 +537,14 @@ func TestUIHelper(t *testing.T) {
 		}
 		return nil, errors.New("unexpected native fixture operation")
 	}
-	if os.Getenv("COMMANDER_UI_UPDATE_URL") != "" {
-		var args []string
-		for i, arg := range os.Args {
-			if arg == "--" {
-				args = os.Args[i+1:]
-				break
-			}
+	var args []string
+	for i, arg := range os.Args {
+		if arg == "--" {
+			args = os.Args[i+1:]
+			break
 		}
+	}
+	if len(args) > 0 || os.Getenv("COMMANDER_UI_UPDATE_URL") != "" {
 		err = a.command(args)
 	} else {
 		err = a.menu(false)
@@ -566,8 +568,13 @@ type terminalSession struct {
 
 func openUI(t *testing.T, root string, size ...*pty.Winsize) *terminalSession {
 	t.Helper()
+	return openUICommand(t, root, nil, size...)
+}
+
+func openUICommand(t *testing.T, root string, args []string, size ...*pty.Winsize) *terminalSession {
+	t.Helper()
 	exe, _ := os.Executable()
-	cmd := exec.Command(exe, "-test.run=TestUIHelper")
+	cmd := exec.Command(exe, append([]string{"-test.run=TestUIHelper", "--"}, args...)...)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "COMMANDER_UI_FIXTURE="+root)
 	winsize := &pty.Winsize{Rows: 32, Cols: 100}

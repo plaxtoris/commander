@@ -7,10 +7,16 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func (a *app) replaceInstallation(p profileArchive) error {
-	return a.restoreArchive(p, func(string) bool { return true })
+	p, err := normalizeArchive(p)
+	if err != nil {
+		return err
+	}
+	return a.restoreArchive(p)
 }
 
 func (a *app) sessionArchive(s session) (profileArchive, error) {
@@ -270,5 +276,196 @@ func TestExportSnapshotWithAnotherSessionRunning(t *testing.T) {
 	}
 	if !reflect.DeepEqual(payload.Accounts, work.Accounts) || len(payload.Profile.Profiles) != 1 {
 		t.Fatal("export captured the wrong session")
+	}
+}
+
+func TestSSHArchiveRoundTrip(t *testing.T) {
+	source, target := testApp(t), testApp(t)
+	dir := source.sshDir()
+	mustWrite(t, filepath.Join(dir, "keys", "work"), []byte{0, 0xff, 10})
+	mustWrite(t, filepath.Join(dir, "helper"), []byte("fixture script"))
+	if err := os.Chmod(filepath.Join(dir, "helper"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "empty"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("keys/work", filepath.Join(dir, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside", filepath.Join(dir, "external")); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(dir, "pipe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, skipped, err := readSSH(dir)
+	if err != nil || skipped != 2 {
+		t.Fatal("SSH snapshot", skipped, err)
+	}
+	p, err := source.archiveSessions(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SSH = s
+	archive := filepath.Join(t.TempDir(), "migration.zip")
+	if err = writeArchive(archive, p, "migration fixture", false); err != nil {
+		t.Fatal(err)
+	}
+	p, err = readArchive(archive, "migration fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrite(t, filepath.Join(target.accountHome, "outside"), []byte("untouched"))
+	mustWrite(t, filepath.Join(target.root, "MEMORY.md"), []byte("* Local preference.\n"))
+	for i := 0; i < 2; i++ {
+		if err = target.restoreArchive(p); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, filepath.Join(target.sshDir(), "local"), []byte("local"))
+	}
+	assertFile := func(path string, want []byte, mode os.FileMode) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(data, want) {
+			t.Fatalf("incorrect contents of %s: %v", path, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != mode {
+			t.Errorf("incorrect mode on %s: %v", path, err)
+		}
+	}
+	assertFile(filepath.Join(target.sshDir(), "current"), []byte{0, 0xff, 10}, 0600)
+	assertFile(filepath.Join(target.sshDir(), "helper"), []byte("fixture script"), 0700)
+	assertFile(filepath.Join(target.sshDir(), "local"), []byte("local"), 0600)
+	assertFile(filepath.Join(target.root, "MEMORY.md"), []byte("* Local preference.\n"), 0600)
+	if link, err := os.Readlink(filepath.Join(target.sshDir(), "current")); err != nil || link != "keys/work" {
+		t.Fatal("relative link", link, err)
+	}
+	for _, name := range []string{"", "keys", "empty"} {
+		info, err := os.Stat(filepath.Join(target.sshDir(), name))
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+			t.Fatal("directory mode", name, err)
+		}
+	}
+	for _, name := range []string{"external", "pipe"} {
+		if _, err := os.Lstat(filepath.Join(target.sshDir(), name)); !os.IsNotExist(err) {
+			t.Fatal("unexpected SSH file", name, err)
+		}
+	}
+}
+
+func TestSSHImportRollsBackProfileAndFiles(t *testing.T) {
+	a := testApp(t)
+	old := addSession(t, a, "local")
+	mustWrite(t, filepath.Join(a.root, "MEMORY.md"), []byte("* Local preference.\n"))
+	existing := filepath.Join(a.sshDir(), "config")
+	mustWrite(t, existing, []byte("local config"))
+	outside := filepath.Join(a.accountHome, "outside")
+	mustWrite(t, filepath.Join(outside, "key"), []byte("outside"))
+	if err := os.Symlink(outside, filepath.Join(a.sshDir(), "keys")); err != nil {
+		t.Fatal(err)
+	}
+	incoming := "* Incoming preference.\n"
+	p, err := a.archiveSessions(nil, &incoming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SSH = &sshArchive{Entries: []sshEntry{
+		{Name: "config", Mode: 0600, Data: []byte("imported config")},
+		{Name: "new", Mode: os.ModeDir | 0700}, {Name: "new/file", Mode: 0600},
+		{Name: "keys", Mode: os.ModeDir | 0700}, {Name: "keys/key", Mode: 0600},
+	}}
+	if err = a.replaceInstallation(p); err == nil {
+		t.Fatal("accepted a symlink as a destination directory")
+	}
+	for path, want := range map[string]string{existing: "local config", filepath.Join(outside, "key"): "outside", filepath.Join(a.root, "MEMORY.md"): "* Local preference.\n"} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != want {
+			t.Fatal("failed import changed", path, err)
+		}
+	}
+	if got, err := a.sessions(); err != nil || len(got) != 1 || got[0].ID != old.ID {
+		t.Fatal("changed session", err)
+	}
+	if entries, err := os.ReadDir(a.sshDir()); err != nil || len(entries) != 2 {
+		t.Fatal("left SSH staging data", err)
+	}
+
+	lock, err := os.Open(a.sshDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = readSSH(a.sshDir()); err == nil {
+		t.Fatal("snapshot during active SSH restore")
+	}
+	if err = a.replaceInstallation(p); err == nil || !strings.Contains(err.Error(), "lock ~/.ssh") {
+		t.Fatal("concurrent SSH restore", err)
+	}
+}
+
+func TestSSHArchiveRejectsInvalidEntries(t *testing.T) {
+	dir := sshEntry{Name: "dir", Mode: os.ModeDir | 0700}
+	file := sshEntry{Name: "file", Mode: 0600}
+	for _, entries := range [][]sshEntry{
+		{{Name: "../file", Mode: 0600}}, {{Name: "/outside", Mode: 0600}}, {{Name: ".", Mode: 0600}},
+		{{Name: "missing/child", Mode: 0600}}, {file, file}, {file, {Name: "file/child", Mode: 0600}},
+		{{Name: sshStagePrefix + "fixture", Mode: 0600}}, {{Name: "file", Mode: 0777}},
+		{dir, {Name: "dir/link", Mode: os.ModeSymlink, Target: "../../outside"}},
+		{{Name: "link", Mode: os.ModeSymlink, Target: "/outside"}},
+		{{Name: "link", Mode: os.ModeSymlink, Target: "file"}, {Name: "link/child", Mode: 0600}},
+	} {
+		s := sshArchive{Entries: entries}
+		if err := s.validate(); err == nil {
+			t.Fatalf("accepted invalid entries %#v", entries)
+		}
+	}
+}
+
+func TestSSHRejectsExternalLinkChainsAndLargeFiles(t *testing.T) {
+	a := testApp(t)
+	mustWrite(t, filepath.Join(a.accountHome, "outside"), []byte("external fixture"))
+	mustWrite(t, filepath.Join(a.sshDir(), "config"), []byte("local"))
+	if err := os.Symlink("../outside", filepath.Join(a.sshDir(), "indirect")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("indirect", filepath.Join(a.sshDir(), "link")); err != nil {
+		t.Fatal(err)
+	}
+	archive, skipped, err := readSSH(a.sshDir())
+	if err != nil || skipped != 2 || len(archive.Entries) != 1 {
+		t.Fatal("did not skip external links", err)
+	}
+	if err = os.Remove(filepath.Join(a.sshDir(), "link")); err != nil {
+		t.Fatal(err)
+	}
+	archive.Entries = append(archive.Entries, sshEntry{Name: "link", Mode: os.ModeSymlink, Target: "indirect"})
+	if err = archive.restore(a.sshDir()); err == nil {
+		t.Fatal("restored a link through an existing external link")
+	}
+	if _, err = os.Lstat(filepath.Join(a.sshDir(), "link")); !os.IsNotExist(err) {
+		t.Fatal("left an unsafe link", err)
+	}
+	if err = os.Truncate(filepath.Join(a.sshDir(), "config"), maxArchive); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = readSSH(a.sshDir()); err == nil || !strings.Contains(err.Error(), "archive limits") {
+		t.Fatal("accepted oversized SSH data", err)
+	}
+
+	link := filepath.Join(a.accountHome, "ssh-link")
+	if err = os.Symlink(a.sshDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = readSSH(link); err == nil {
+		t.Fatal("followed the top level symlink on export")
+	}
+	if err = archive.restore(link); err == nil {
+		t.Fatal("followed the top level symlink on import")
 	}
 }
