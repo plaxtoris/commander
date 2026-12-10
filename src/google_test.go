@@ -441,7 +441,7 @@ func TestInteractiveGoogleLogin(t *testing.T) {
 			for chunk := range s.chunks {
 				s.output += chunk
 			}
-			for _, secret := range []string{"fixture-refresh", "fixture-access", "fixture-client-secret"} {
+			for _, secret := range []string{"fixture-refresh", "fixture-access", "fixture-client-secret", "GOCSPX-pasted-first"} {
 				if strings.Contains(s.output, secret) {
 					t.Fatal("terminal exposed", secret)
 				}

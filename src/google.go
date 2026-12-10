@@ -89,18 +89,29 @@ func googleSecretError(secret string) error {
 // GoogleClient shows the page that creates the client and takes its ID and
 // secret from the copy buttons there. A wrong paste asks again in place.
 func (a *app) googleClient() (string, string, error) {
-	fmt.Fprintf(a.out, "1. open this google page and click create:\n   %s\n2. copy the client id and client secret shown there and paste them here.\n\n", a.link(googleSetup))
+	// A paste can arrive between prompts, including immediately after a retry.
+	restore, err := a.raw()
+	if err != nil {
+		return "", "", err
+	}
+	defer restore()
+
+	fmt.Fprintf(a.out, "1. open this google page and click create:\r\n   %s\r\n2. copy the client id and client secret shown there and paste them here.\r\n\r\n", a.link(googleSetup))
 	var id, secret string
 	for {
-		value, err := a.prompt("client id", "", nil)
+		data, err := a.readHidden("client id")
 		if err != nil {
 			return "", "", err
+		}
+		value := strings.TrimSpace(string(data))
+		if value == "" {
+			return "", "", errCancelled
 		}
 		if err = googleClientIDError(value); err == nil {
 			id = value
 			break
 		}
-		fmt.Fprintln(a.out, "  ", err)
+		fmt.Fprintf(a.out, "   %s\r\n", err)
 	}
 	for {
 		value, err := a.password("client secret", false)
@@ -114,9 +125,9 @@ func (a *app) googleClient() (string, string, error) {
 			secret = value
 			break
 		}
-		fmt.Fprintln(a.out, "  ", err)
+		fmt.Fprintf(a.out, "   %s\r\n", err)
 	}
-	fmt.Fprintln(a.out)
+	fmt.Fprint(a.out, "\r\n")
 	return id, secret, nil
 }
 
