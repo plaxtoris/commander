@@ -115,12 +115,26 @@ func TestIntegrationProjectContainer(t *testing.T) {
 		}
 		os.RemoveAll(project)
 	})
-	if err := a.up("container fixture"); err != nil {
+	cli := filepath.Join(a.root, "commander")
+	run := func(args ...string) *exec.Cmd {
+		cmd := exec.Command(cli, append([]string{"--session", s.Name}, args...)...)
+		cmd.Env = a.environment("shell", nil)
+		cmd.Stderr = a.errOut
+		return cmd
+	}
+	out, err := run("up", project).Output()
+	if err != nil {
 		t.Fatal(err)
 	}
+	id := containerProjectID(project)
+	hint := quote(cli) + " --session " + quote(s.Name) + " container " + id + " -- COMMAND"
+	if !strings.Contains(string(out), hint) {
+		t.Fatalf("missing container command in %q", out)
+	}
 	command := func(args ...string) error {
-		_, err := a.run("devcontainer", append([]string{"exec", "--workspace-folder", project, "--id-label", "commander.session=" + a.session.ID}, args...), false, nil)
-		return err
+		cmd := run(append([]string{"container", id, "--"}, args...)...)
+		cmd.Stdout = a.out
+		return cmd.Run()
 	}
 	if err := command("sh", "-c", "test \"$(cat /image-built)\" = built && test \"$(cat message.txt)\" = initial"); err != nil {
 		t.Fatal(err)

@@ -15,7 +15,7 @@ import (
 
 var containerID = regexp.MustCompile(`^[a-f0-9]{24}$`)
 var dockerID = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
-var errContainerID = errors.New("unknown container; use the ID that commander up printed in this session")
+var errContainerID = errors.New("unknown container. use the commander container command printed by up in this session")
 
 type containerProject struct {
 	ID        string `json:"id"`
@@ -61,7 +61,18 @@ func (a *app) readContainerProject(id string) (containerProject, error) {
 	if err != nil || actual != project.Project {
 		return project, errors.New("invalid project path")
 	}
-	return project, nil
+	_, err = a.projectRepository(project.Project)
+	return project, err
+}
+
+func (a *app) devcontainerArgs(command string, project containerProject) []string {
+	return []string{command,
+		"--workspace-folder", project.Project,
+		"--docker-path", filepath.Join(a.root, "tools", "docker", "docker"),
+		"--docker-compose-path", filepath.Join(a.root, "tools", "compose", "docker-compose"),
+		"--id-label", "commander.session=" + a.session.ID,
+		"--id-label", "commander.project=" + project.ID,
+	}
 }
 
 // The daemon probe uses the same Docker endpoint as the devcontainer CLI.
@@ -98,16 +109,13 @@ func (a *app) up(project string) error {
 		return err
 	}
 	defer projectUnlock()
-	origin, err := a.gitAt(project, "config", "remote.origin.url")
+	repo, err := a.projectRepository(project)
 	if err != nil {
 		return err
 	}
-	if !a.session.allows(repositoryName(origin)) {
-		return errors.New("project is outside the session repository selection")
-	}
 	for _, m := range a.session.Accounts {
 		if m.Service == "github" {
-			if _, err = a.repoMember(repositoryName(origin)); err != nil {
+			if _, err = a.repoMember(repo); err != nil {
 				return err
 			}
 			break
@@ -127,7 +135,8 @@ func (a *app) up(project string) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"up", "--workspace-folder", project, "--docker-path", filepath.Join(a.root, "tools", "docker", "docker"), "--docker-compose-path", filepath.Join(a.root, "tools", "compose", "docker-compose"), "--id-label", "commander.session=" + a.session.ID, "--id-label", "commander.project=" + id, "--mount", "type=bind,source=" + bridge + ",target=/run/commander"}
+	record := containerProject{ID: id, Project: project, Account: a.account}
+	args := append(a.devcontainerArgs("up", record), "--mount", "type=bind,source="+bridge+",target=/run/commander")
 	// Absolute Git administrative paths must remain reachable in a worktree.
 	common, err := a.gitAt(project, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -146,18 +155,21 @@ func (a *app) up(project string) error {
 	}
 	// Lifecycle commands receive Git credentials from the first start, too.
 	helper := "!/run/commander/commander bridge-client git " + id
-	gitConfig := map[string]string{"GIT_CONFIG_COUNT": "4", "GIT_CONFIG_KEY_0": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_0": "", "GIT_CONFIG_KEY_1": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_1": helper, "GIT_CONFIG_KEY_2": "credential.useHttpPath", "GIT_CONFIG_VALUE_2": "true", "GIT_CONFIG_KEY_3": "safe.directory", "GIT_CONFIG_VALUE_3": "*"}
-	gitConfig["GIT_CONFIG_COUNT"] = "6"
-	gitConfig["GIT_CONFIG_KEY_4"] = "url.https://github.com/.insteadOf"
-	gitConfig["GIT_CONFIG_VALUE_4"] = "git@github.com:"
-	gitConfig["GIT_CONFIG_KEY_5"] = "url.https://github.com/.insteadOf"
-	gitConfig["GIT_CONFIG_VALUE_5"] = "ssh://git@github.com/"
-	for key, value := range gitConfig {
-		args = append(args, "--remote-env", key+"="+value)
+	settings := [][2]string{
+		{"credential.https://github.com.helper", ""},
+		{"credential.https://github.com.helper", helper},
+		{"credential.useHttpPath", "true"},
+		{"safe.directory", "*"},
+		{"url.https://github.com/.insteadOf", "git@github.com:"},
+		{"url.https://github.com/.insteadOf", "ssh://git@github.com/"},
+	}
+	args = append(args, "--remote-env", fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(settings)))
+	for i, setting := range settings {
+		args = append(args, "--remote-env", fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, setting[0]),
+			"--remote-env", fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, setting[1]))
 	}
 	// Record the project before startup so lifecycle hooks can request Git and
 	// a partially created container still needs cleanup on retry.
-	record := containerProject{ID: id, Project: project, Account: a.account}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -201,7 +213,7 @@ git config --system --add safe.directory ` + quote(result.Workspace) + "\n"
 	if err = atomicWrite(path, encode(record), 0600); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "container ready: %s\nGit uses session %s. Attach an editor or run commander container %s -- COMMAND.\n", result.Container, a.session.Name, id)
+	fmt.Fprintf(a.out, "container ready: %s\nuse this Docker ID to attach an editor, or run\n  %s --session %s container %s -- COMMAND\n", result.Container, quote(filepath.Join(a.root, "commander")), quote(a.session.Name), id)
 	return nil
 }
 
@@ -209,16 +221,22 @@ func (a *app) containerCommand(args []string) error {
 	if len(args) < 3 || args[1] != "--" {
 		return errors.New("usage: commander container ID -- COMMAND [ARGS...]")
 	}
-	project, err := a.readContainerProject(args[0])
-	if err != nil {
-		return err
+	if a.session == nil {
+		return errNoSession
 	}
 	unlock, err := a.sessionLock(a.session.ID, true, true)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	_, err = a.run("devcontainer", append([]string{"exec", "--workspace-folder", project.Project, "--id-label", "commander.session=" + a.session.ID, "--id-label", "commander.project=" + project.ID}, args[2:]...), false, nil)
+	project, err := a.readContainerProject(args[0])
+	if err != nil {
+		return err
+	}
+	if project.Container == "" {
+		return errors.New("container setup is incomplete. wait for commander up to finish or retry it")
+	}
+	_, err = a.run("devcontainer", append(a.devcontainerArgs("exec", project), args[2:]...), false, nil)
 	return err
 }
 

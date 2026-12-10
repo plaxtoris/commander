@@ -100,16 +100,20 @@ chmod +x commander && ./commander
 
 Commander supports Linux and WSL on x86_64 and aarch64 (arm64).
 Sessions, Git tasks and local project checks work without Docker. Follow the
-project README and run its build or test command in the workspace. Use
-`commander up SESSION/REPO` when you need the project's devcontainer. It
-requires a reachable Docker Engine and prints the command to run inside it.
+project README and run its build or test command in the workspace. Cloning
+or pulling a repo does not start its devcontainer.
+Use `commander up SESSION/REPO` when you need the project's devcontainer.
+It requires a reachable Docker Engine and prints the Docker ID for your editor
+and the Commander command for running a process in that container.
 Inside that container, `commander-make dev` and `commander-make prd` run
 those product targets on the host.
 
 For parallel work, `commander task new SESSION/REPO NAME` creates a worktree.
-Commit your changes there, then run `commander task finish NAME -- CHECK`.
-Commander runs the check in the merged worktree before pushing. For example,
-use `make test` or a repository script such as `./scripts/test`.
+Use its printed absolute path as the argument to `commander up` if needed.
+Commit in the worktree, then run `commander task finish NAME -- CHECK`.
+Commander starts the check on the host in the merged worktree before pushing.
+Use the repo's check command, such as `make test` or `./scripts/test`. A
+check that runs in Docker must mount or build from its current working directory.
 
 ## Shared agent settings
 

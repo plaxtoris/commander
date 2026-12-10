@@ -298,3 +298,34 @@ func TestUpWithOfflineEngineLeavesLocalTaskUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestContainerCommandRequiresReadySelectedProject(t *testing.T) {
+	a, project := taskFixture(t)
+	a = taskSession(t, a, "work")
+	id := containerProjectID(project)
+	path, err := a.containerFile(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := containerProject{ID: id, Project: project}
+	mustWrite(t, path, encode(record))
+	command := []string{"--session", a.session.Name, "container", id, "--", "make", "test"}
+	a.run = func(tool string, args []string, capture bool, extra map[string]string) ([]byte, error) {
+		t.Fatalf("unexpected %s invocation %v", tool, args)
+		return nil, nil
+	}
+	if err = a.command(command); err == nil || !strings.Contains(err.Error(), "setup is incomplete") {
+		t.Fatal("incomplete project", err)
+	}
+	record.Container, record.Workspace = strings.Repeat("b", 64), "/project"
+	mustWrite(t, path, encode(record))
+	if err = a.updateSession(a.session.ID, func(s *session) error {
+		s.Repositories = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.command(command); err == nil || !strings.Contains(err.Error(), "outside the session") {
+		t.Fatal("selection change", err)
+	}
+}

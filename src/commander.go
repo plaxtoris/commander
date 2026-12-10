@@ -166,11 +166,11 @@ Installation
   commander doctor                         checks the installation
   commander version                        shows the installed build
 
-PROJECT is SESSION/REPO under workspaces. Outside a session shell put
---session NAME right after commander; put --account SELECTOR there too for up
-or task when a repository has several matching GitHub logins. Services are github,
-azure, office, hetzner, gcloud, dockerhub, confluence, google, codex, claude and
-openai-compatible.
+PROJECT is SESSION/REPO under workspaces or an absolute worktree path.
+Outside a session shell, put --session NAME right after commander. For up or
+task, add --account SELECTOR there if multiple GitHub logins match the repo.
+Services are github, azure, office, hetzner, gcloud, dockerhub, confluence,
+google, codex, claude and openai-compatible.
 Selections limit what trusted tools use. They grant no permission to act.
 `
 
@@ -667,6 +667,9 @@ func (a *app) nativeRunContext(ctx context.Context, tool string, args []string, 
 		// Native errors can contain tokens. Never include captured output in errors.
 		data, err := cmd.Output()
 		if err != nil {
+			if tool == "devcontainer" {
+				return nil, errors.New("devcontainer command failed. check the project output above")
+			}
 			return nil, fmt.Errorf("%s could not complete the command; check its login with commander overview", tool)
 		}
 		return data, nil

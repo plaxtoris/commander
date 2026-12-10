@@ -37,6 +37,18 @@ func (a *app) gitAt(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
+func (a *app) projectRepository(project string) (string, error) {
+	origin, err := a.gitAt(project, "config", "remote.origin.url")
+	if err != nil {
+		return "", err
+	}
+	repo := repositoryName(origin)
+	if !a.session.allows(repo) {
+		return "", errors.New("project is outside the session repository selection")
+	}
+	return repo, nil
+}
+
 func (a *app) projectPath(project string) (string, error) {
 	base, err := filepath.EvalSymlinks(filepath.Join(a.root, "workspaces"))
 	if err != nil {
@@ -171,12 +183,8 @@ func (a *app) newTask(project, name, base string) (task, error) {
 	if _, err = a.gitAt(project, "check-ref-format", "--branch", base); err != nil || strings.HasPrefix(base, "-") {
 		return t, errors.New("invalid target branch")
 	}
-	origin, err := a.gitAt(project, "config", "remote.origin.url")
-	if err != nil {
+	if _, err = a.projectRepository(project); err != nil {
 		return t, err
-	}
-	if !a.session.allows(repositoryName(origin)) {
-		return t, errors.New("repository is outside the session selection")
 	}
 	unlock, err := a.taskRepoLock(project)
 	if err != nil {
@@ -225,12 +233,8 @@ func (a *app) finishTask(name string, check []string) error {
 	if err != nil {
 		return err
 	}
-	origin, err := a.gitAt(t.Project, "config", "remote.origin.url")
-	if err != nil {
+	if _, err = a.projectRepository(t.Project); err != nil {
 		return err
-	}
-	if !a.session.allows(repositoryName(origin)) {
-		return errors.New("task repository is no longer selected in this session")
 	}
 	unlock, err := a.taskRepoLock(t.Project)
 	if err != nil {

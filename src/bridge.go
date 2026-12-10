@@ -290,11 +290,6 @@ func (a *app) bridgeRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "project unavailable", 403)
 		return
 	}
-	origin, err := scoped.gitAt(project.Project, "config", "remote.origin.url")
-	if err != nil || !current.allows(repositoryName(origin)) {
-		http.Error(w, "project outside selection", 403)
-		return
-	}
 	unlock, err := scoped.sessionLock(current.ID, true, true)
 	if err != nil {
 		http.Error(w, "session unavailable", 403)

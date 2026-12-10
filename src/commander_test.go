@@ -421,7 +421,10 @@ func TestCatalogAndGeneratedInstructions(t *testing.T) {
 		}
 	}
 	data := []byte(agentInstructions)
-	for _, wanted := range []string{"./commander context", "./commander exec --", "workspaces/", ".secrets/", "one short line naming that", "Commander instructions out of project files"} {
+	for _, wanted := range []string{
+		`"$COMMANDER_HOME/commander"`, "commander context", "commander exec --",
+		"workspaces/", ".secrets/", "one short line naming that", "Commander instructions out of project files",
+	} {
 		if !bytes.Contains(data, []byte(wanted)) {
 			t.Fatal("missing instructions:", wanted)
 		}
