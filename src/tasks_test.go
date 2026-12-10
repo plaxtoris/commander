@@ -329,3 +329,31 @@ func TestContainerCommandRequiresReadySelectedProject(t *testing.T) {
 		t.Fatal("selection change", err)
 	}
 }
+
+func TestTaskListShowsValidTasksAfterAnUnavailableProject(t *testing.T) {
+	a, project := taskFixture(t)
+	a = taskSession(t, a, "work")
+	for _, name := range []string{"archived", "current"} {
+		work, err := a.newTask(project, name, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "archived" {
+			work.Project = filepath.Join(a.root, "workspaces", "old-project")
+			path, err := a.taskFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, path, encode(work))
+		}
+	}
+	var out bytes.Buffer
+	a.out = &out
+	err := a.command([]string{"--session", a.session.Name, "task", "list"})
+	if err == nil || !strings.Contains(err.Error(), `task "archived": source project is missing`) {
+		t.Fatal("expected a named error for the unavailable task", err)
+	}
+	if !strings.HasPrefix(out.String(), "current  ") {
+		t.Fatalf("missing valid task in %q", out.String())
+	}
+}

@@ -96,6 +96,9 @@ func (a *app) readTask(name string) (task, error) {
 		return t, errors.New("invalid task directory")
 	}
 	project, err := a.projectPath(t.Project)
+	if os.IsNotExist(err) {
+		return t, fmt.Errorf("source project is missing: %q", t.Project)
+	}
 	if err != nil || project != t.Project {
 		return t, errors.New("invalid source project")
 	}
@@ -123,17 +126,23 @@ func (a *app) taskCommand(args []string) error {
 		if err != nil {
 			return err
 		}
+		var problems []error
 		for _, entry := range entries {
 			if !strings.HasSuffix(entry.Name(), ".json") {
 				continue
 			}
-			t, err := a.readTask(strings.TrimSuffix(entry.Name(), ".json"))
+			name := strings.TrimSuffix(entry.Name(), ".json")
+			t, err := a.readTask(name)
+			if os.IsNotExist(err) {
+				continue // The task finished after the directory was read.
+			}
 			if err != nil {
-				return err
+				problems = append(problems, fmt.Errorf("task %q: %w", name, err))
+				continue
 			}
 			fmt.Fprintf(a.out, "%s  %s -> %s  %s\n", t.Name, t.Branch, t.Base, t.Path)
 		}
-		return nil
+		return errors.Join(problems...)
 	case "new":
 		if len(args) < 3 || len(args) > 4 {
 			return errors.New("usage: commander task new PROJECT NAME [BASE]")
