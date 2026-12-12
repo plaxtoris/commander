@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const homeKeys = "[enter] start  [e] edit  [r] rename session  [d] delete  [c] check  [x] export  [i] import  [w] remote control  [q] quit"
+const homeKeys = "[enter] start  [e] edit  [r] rename session  [d] delete  [c] check  [x] export  [i] import  [q] quit"
 const editKeys = "[space] toggle  [esc] back"
 
 type menuAction struct{ key, label string }
@@ -91,7 +91,7 @@ func (a *app) menu(showCommanderUpdate bool) error {
 			}
 			rows = append(rows, r)
 		}
-		rows = append(rows, row{pick: true, line: uiLine{{"+ new session", "36"}}, keys: "[enter] create  [c] check  [x] export  [i] import  [w] remote control  [q] quit"})
+		rows = append(rows, row{pick: true, line: uiLine{{"+ new session", "36"}}, keys: "[enter] create  [c] check  [x] export  [i] import  [q] quit"})
 		issues := accountIssues(all, states)
 		keys := homeKeys
 		if len(issues) > 0 {
@@ -133,8 +133,6 @@ func (a *app) menu(showCommanderUpdate bool) error {
 		case key == "q" || key == "esc":
 			admin.clear()
 			return nil
-		case key == "w":
-			err = admin.remoteMenu()
 		case key == "u" && showCommanderUpdate && a.restartReady():
 			var applied bool
 			applied, err = a.applyPendingRelease()

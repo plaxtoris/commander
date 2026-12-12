@@ -27,12 +27,6 @@ var buildVersion = "dev"
 
 func main() {
 	syscall.Umask(0077)
-	if len(os.Args) == 3 && os.Args[1] == "remote-web" {
-		if runWeb(os.Args[2]) != nil {
-			os.Exit(1)
-		}
-		return
-	}
 	if len(os.Args) > 1 && os.Args[1] == "bridge-client" {
 		os.Exit(bridgeClient(os.Args[2:]))
 	}
@@ -95,7 +89,6 @@ type app struct {
 	root        string
 	accountHome string
 	localBuild  bool
-	remoteAgent bool
 	in          *os.File
 	out, errOut io.Writer
 	catalog     catalog
@@ -140,7 +133,6 @@ const help = `commander · accounts, tools and repositories for agents
 
 Sessions
   commander                                open the session menu
-  commander remote                         open remote control settings
   commander menu                           open the local menu without updating
   commander --session NAME code            open a fresh native agent
   commander session [list]                 list sessions
@@ -206,7 +198,7 @@ func (a *app) command(args []string) error {
 		return a.start()
 	}
 	switch args[0] {
-	case "menu", "code", "remote", "remote-agent":
+	case "menu", "code":
 		if len(args) != 1 {
 			return errors.New("unexpected argument")
 		}
@@ -216,10 +208,6 @@ func (a *app) command(args []string) error {
 		if err := a.ensure(); err != nil {
 			return err
 		}
-		if args[0] == "remote" {
-			return a.admin().remoteMenu()
-		}
-		a.remoteAgent = args[0] == "remote-agent"
 		if args[0] == "menu" {
 			if err := a.refreshAgentInstructions(); err != nil {
 				return err
@@ -345,7 +333,7 @@ func (a *app) ensure() error {
 		if name == "AGENTS.md" {
 			data = []byte(agentInstructions)
 		} else if name == ".gitignore" {
-			data = []byte("/.secrets/\n/.sessions/\n/.remote/\n/tools/\n/workspaces/\n/MEMORY.md\n/commander\n/.update-*/\n/*.zip\n")
+			data = []byte("/.secrets/\n/.sessions/\n/tools/\n/workspaces/\n/MEMORY.md\n/commander\n/.update-*/\n/*.zip\n")
 		}
 		file, err := os.OpenFile(filepath.Join(a.root, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 		if os.IsExist(err) {
