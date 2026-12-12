@@ -1,5 +1,6 @@
 /.secrets/
 /.sessions/
+/.remote/
 /.env
 *.age
 *.gpg

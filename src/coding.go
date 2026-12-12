@@ -206,6 +206,9 @@ func (a *app) code(s session) error {
 	var selected member
 	switch len(choices) {
 	case 0:
+		if a.remoteAgent {
+			return errors.New("connect an agent locally first")
+		}
 		m, err := a.pickCodingAccount(s.Name, aliases)
 		if err != nil {
 			return err
@@ -269,7 +272,7 @@ func (a *app) runAgent(m member, args []string) error {
 		return err
 	}
 	defer cleanup()
-	if a.accountHome != "" {
+	if a.accountHome != "" && !a.remoteAgent {
 		if err = linkSSH(home, a.accountHome); err != nil {
 			return err
 		}
@@ -486,6 +489,9 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 			return nil, err
 		}
 		args = []string{"--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-c", `cli_auth_credentials_store="file"`, "-c", "check_for_update_on_startup=false"}
+		if a.remoteAgent {
+			args = append([]string{"--sandbox", "workspace-write", "--ask-for-approval", "on-request"}, args[1:]...)
+		}
 	case "claude":
 		record, native, err := a.readClaudeAccount(m)
 		if err != nil {
@@ -512,6 +518,9 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 		args = []string{"--dangerously-skip-permissions"}
 		if os.Geteuid() == 0 {
 			args = []string{"--permission-mode", "auto"}
+		}
+		if a.remoteAgent {
+			args = []string{"--permission-mode", "default"}
 		}
 		args = append(args, "--setting-sources", "project,local", "--settings", strings.TrimSpace(string(encode(settings))), "--append-system-prompt", context)
 	case "litellm":
@@ -627,6 +636,9 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 		}
 		env = append(env, "COMMANDER_ENDPOINT_KEY="+endpoint.Key, "COMMANDER_PI_SELECTION="+selectionPath)
 		args = []string{"--approve", "--no-session", "--provider", provider, "--model", model, "--models", provider + "/*", "--append-system-prompt", context}
+		if a.remoteAgent {
+			args = args[1:]
+		}
 		requestedModel, requestedThinking := argument(extra, "--model"), argument(extra, "--thinking")
 		if requestedModel != "" || requestedThinking != "" {
 			env = append(env, "COMMANDER_PI_EXPLICIT_SELECTION=1")

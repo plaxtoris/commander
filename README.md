@@ -28,7 +28,7 @@ chmod +x commander && ./commander
     repositories   acme/*
 
   [enter] start  [e] edit  [r] rename session  [d] delete  [c] check
-  [x] export  [i] import  [q] quit
+  [x] export  [i] import  [w] remote control  [q] quit
 ```
 
 - **Start.** One agent account opens directly. With several, pick the login
@@ -114,6 +114,54 @@ Commit in the worktree, then run `commander task finish NAME -- CHECK`.
 Commander starts the check on the host in the merged worktree before pushing.
 Use the repo's check command, such as `make test` or `./scripts/test`. A
 check that runs in Docker must mount or build from its current working directory.
+
+## Remote control
+
+Use your phone to start and revisit terminals on this computer. Remote control
+is off at startup. Keep Commander open and the computer awake while sharing.
+
+1. Point a public DNS name you control at the router. For WSL 2 in NAT mode,
+   forward TCP 443 to port 443 on the Windows PC. Use one active private
+   Windows network with a stable LAN address. For Linux, forward TCP 443
+   directly to TCP 8443 on the host. A public route to the host is required.
+2. Press `w` on the home screen or run `commander remote`. Press enter and
+   type just the hostname. Mark sessions with space, then press `s` to
+   start. Review the existing passkeys and confirm. Shell access starts off.
+   On WSL, approve the Windows prompt for the temporary IPv4 forwarding and
+   firewall rule. If forwarding is already configured, turn off that checkbox.
+3. Scan the QR code within 60 seconds. Create a passkey on your phone.
+   Compare the six digits on both screens and press `y` on the computer
+   only if they match. Use `p` for another invitation. Next time, open the
+   same HTTPS address and sign in with your passkey.
+4. Tap a session tab and start the agent. Type or dictate with the phone
+   keyboard, review the draft and tap send. The keyboard button sends keys
+   directly. Switching tabs or losing signal keeps terminals running. On the
+   computer, press enter on a session to take control and Ctrl + ] to detach.
+   Previously opened desktop chats stay separate. Use `/resume` in supported
+   agents to open a saved conversation.
+5. The lock button signs out. Access expires after five minutes of inactivity
+   or twelve hours in total. Select a passkey and press `d` on the computer
+   to revoke it, including before starting the server. Press `q` on the
+   sharing screen and confirm to stop the server and its terminals.
+
+**Trust and permissions.** Every approved passkey can access all sessions
+selected for that run. Passkeys can sync between devices. Treat access like
+access to the Linux account. Agents can run code with its permissions, even
+with the shell checkbox off. Use a dedicated account without root privileges
+and share only the sessions you need. Remote launches skip the SSH link and
+the automatic approval flags used by local launches. Keep the installation
+and `.remote/` private. That folder holds the hostname, registered public keys
+and private TLS material and stays out of session exports.
+
+**Connection problems.** Commander serves the app directly over TLS 1.3.
+[Let's Encrypt](https://letsencrypt.org/docs/challenge-types/#tls-alpn-01)
+validates the name through TCP 443. Check that every published A and AAAA
+record reaches this host and that another HTTPS service is not using the port.
+A router behind carrier NAT may lack an inbound route. After an interrupted
+Windows shutdown, check the [WSL forwarding rules](https://learn.microsoft.com/en-us/windows/wsl/networking)
+with `netsh interface portproxy show v4tov4` and the firewall rule named
+`Commander remote control`. Remove any stale Commander entries before retrying.
+The router rule stays under your control.
 
 ## Shared agent settings
 
@@ -205,3 +253,19 @@ the command reference from `commander.go` and tool pins from `tools.go`.
 Use synthetic login fixtures for tests.
 CI tests races and real containers on x86_64 and aarch64, publishes a fresh
 `latest` release for every build of `main` and installs it on both.
+
+The mobile client lives in `src/remote/web`. It loads the terminal after
+sign in. To refresh the bundled MIT assets from the repository root, use
+the following commands. Normal builds use the embedded files directly.
+
+```sh
+web=src/remote/web
+npm install --prefix .data/terminal --ignore-scripts --no-audit --no-fund @xterm/xterm@6.0.0 @xterm/addon-fit@0.11.0
+pkgs=.data/terminal/node_modules/@xterm
+(for f in xterm/lib/xterm.js addon-fit/lib/addon-fit.js; do
+  sed '/^\/\/# sourceMappingURL=/d' "$pkgs/$f"
+  echo ';'
+done) | gzip -n -9 > "$web/terminal.js.gz"
+gzip -n -9 < "$pkgs/xterm/css/xterm.css" > "$web/terminal.css.gz"
+cat "$pkgs/xterm/LICENSE" "$pkgs/addon-fit/LICENSE" > "$web/LICENSE.txt"
+```

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d1012">
+<title>commander</title>
+<link rel="icon" href="/icon.svg">
+<link rel="manifest" href="/app.webmanifest">
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<svg width="0" height="0" class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></symbol>
+  <symbol id="key" viewBox="0 0 24 24"><path d="M15 12a5.4 5.4 0 1 0-3.1-3.2L3 17.7V21h4v-3h3v-2Z"/><circle cx="17.5" cy="6.5" r=".7"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+  <symbol id="menu" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></symbol>
+</svg>
+<main id="gate">
+  <div class="auth">
+    <img alt="" src="/icon.svg" width="53" height="53">
+    <h1>commander</h1>
+    <div id="domain"></div>
+    <div id="code" hidden></div>
+    <p id="message" role="status">checking connection…</p>
+    <button class="primary" id="unlock" disabled><svg><use href="#key"/></svg><span>sign in with passkey</span></button>
+    <p id="hint">new device? scan the qr code in remote control.</p>
+  </div>
+</main>
+<main id="workspace" hidden>
+  <header>
+    <img alt="" src="/icon.svg" width="25" height="25">
+    <strong>commander</strong>
+    <span id="network" role="status">connecting</span>
+    <button id="signout" aria-label="lock commander" title="lock"><svg><use href="#lock"/></svg></button>
+  </header>
+  <nav aria-label="sessions">
+    <div id="tabs"></div>
+    <button id="all" aria-label="all sessions" aria-expanded="false"><svg><use href="#menu"/></svg></button>
+  </nav>
+  <div id="list" hidden></div>
+  <div id="bar">
+    <div id="modes"></div>
+    <span id="state"></span>
+    <button id="stop" hidden>stop</button>
+    <button id="cancel" hidden>cancel</button>
+  </div>
+  <section id="surface">
+    <div id="empty" hidden>
+      <div class="prompt" aria-hidden="true">❯ <i></i></div>
+      <h2></h2>
+      <p></p>
+      <button class="primary" id="start"></button>
+    </div>
+    <div id="screen"></div>
+    <button id="follow" aria-label="scroll to end" hidden><svg><use href="#down"/></svg></button>
+  </section>
+  <aside id="notice" role="status" hidden></aside>
+  <footer id="dock" hidden>
+    <button class="primary" id="take" hidden>take control</button>
+    <div id="keys" hidden>
+      <button data-key="esc">esc</button>
+      <button data-key="tab">tab</button>
+      <button data-key="ctrl" aria-pressed="false">ctrl</button>
+      <button aria-label="up" data-key="up">↑</button>
+      <button aria-label="down" data-key="down">↓</button>
+      <button aria-label="left" data-key="left">←</button>
+      <button aria-label="right" data-key="right">→</button>
+      <button aria-label="enter" data-key="enter">↵</button>
+    </div>
+    <form id="composer" hidden>
+      <button type="button" id="raw" aria-label="type directly in terminal" title="direct keyboard"><svg><use href="#keyboard"/></svg></button>
+      <textarea id="draft" rows="1" autocomplete="off" autocapitalize="sentences" aria-label="message" placeholder="type or dictate…" maxlength="12000"></textarea>
+      <button id="send" aria-label="send" disabled><svg><use href="#up"/></svg></button>
+    </form>
+  </footer>
+</main>
+</body>
+</html>
