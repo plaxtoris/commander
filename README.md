@@ -120,15 +120,19 @@ check that runs in Docker must mount or build from its current working directory
 Use your phone to start and revisit terminals on this computer. Remote control
 is off at startup. Keep Commander open and the computer awake while sharing.
 
-1. Point a public DNS name you control at the router. For WSL 2 in NAT mode,
-   forward TCP 443 to port 443 on the Windows PC. Use one active private
-   Windows network with a stable LAN address. For Linux, forward TCP 443
-   directly to TCP 8443 on the host. A public route to the host is required.
+1. Point a public DNS name you control at the router. For WSL 2 using NAT or
+   mirrored networking, forward TCP 443 to port 443 on the Windows PC.
+   Use one active private Windows network with a stable LAN address.
+   For Linux, forward TCP 443 directly to TCP 8443 on the host.
+   A public route to the host is required.
 2. Press `w` on the home screen or run `commander remote`. Press enter and
    type just the hostname. Mark sessions with space, then press `s` to
    start. Review the existing passkeys and confirm. Shell access starts off.
-   On WSL, approve the Windows prompt for the temporary IPv4 forwarding and
-   firewall rule. If forwarding is already configured, turn off that checkbox.
+   On WSL, leave Windows forwarding checked and approve the firewall prompt.
+   Commander verifies that Windows reaches this specific WSL listener before
+   opening access. It uses localhost in mirrored mode and the guest IPv4 address
+   in NAT mode. The Windows helper forwards encrypted traffic while Commander
+   is open. If you already manage forwarding yourself, clear the checkbox.
 3. Scan the QR code within 60 seconds. Create a passkey on your phone.
    Compare the six digits on both screens and press `y` on the computer
    only if they match. Use `p` for another invitation. Next time, open the
@@ -158,9 +162,8 @@ and private TLS material and stays out of session exports.
 validates the name through TCP 443. Check that every published A and AAAA
 record reaches this host and that another HTTPS service is not using the port.
 A router behind carrier NAT may lack an inbound route. After an interrupted
-Windows shutdown, check the [WSL forwarding rules](https://learn.microsoft.com/en-us/windows/wsl/networking)
-with `netsh interface portproxy show v4tov4` and the firewall rule named
-`Commander remote control`. Remove any stale Commander entries before retrying.
+Windows shutdown, check for a stale firewall rule named
+`Commander remote control`. Commander creates no persistent port proxy.
 The router rule stays under your control.
 
 ## Shared agent settings

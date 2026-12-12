@@ -64,7 +64,8 @@ func (a *app) remoteMenu() error {
 		}
 		return a.remoteCommand(e)
 	}
-	windows := remote.Windows()
+	mode := remote.WindowsMode()
+	windows := mode != ""
 	auto, shell := windows, false
 	at, notice := 0, ""
 	for {
@@ -78,7 +79,7 @@ func (a *app) remoteMenu() error {
 			{pick: true, line: uiLine{mark(shell), {" allow shell", ""}}},
 		}
 		if windows {
-			rows = append(rows, row{pick: true, line: uiLine{mark(auto), {" windows forwarding  443 → 8443", ""}}})
+			rows = append(rows, row{pick: true, line: uiLine{mark(auto), {" windows forwarding  443 → 8443", ""}, {"   " + mode, "2"}}})
 		}
 		rows = append(rows, row{}, row{line: uiLine{{"share sessions", "2"}}})
 		first := len(rows)
@@ -176,7 +177,11 @@ func (a *app) remoteMenu() error {
 				at = first
 				continue
 			}
-			if err = a.runRemote(dir, domain, auto, shell, entries, launch); err != nil {
+			forward := ""
+			if auto {
+				forward = mode
+			}
+			if err = a.runRemote(dir, domain, forward, shell, entries, launch); err != nil {
 				notice = err.Error()
 			}
 			at = 0
@@ -204,7 +209,7 @@ func (a *app) remoteCommand(e remote.Entry) *exec.Cmd {
 	return cmd
 }
 
-func (a *app) runRemote(dir, domain string, auto, shell bool, entries []remote.Entry, launch remote.Launcher) (result error) {
+func (a *app) runRemote(dir, domain, forward string, shell bool, entries []remote.Entry, launch remote.Launcher) (result error) {
 	h, err := remote.New(domain, dir, entries, launch)
 	if err != nil {
 		return err
@@ -212,8 +217,8 @@ func (a *app) runRemote(dir, domain string, auto, shell bool, entries []remote.E
 	defer h.Close()
 	a.clearHeading("remote control")
 	fmt.Fprintln(a.out, "  https://"+domain+"  →  tcp 8443")
-	if auto {
-		fmt.Fprintln(a.out, "  allow temporary Windows forwarding on private networks")
+	if forward != "" {
+		fmt.Fprintln(a.out, "  WSL "+forward+" · temporary Windows forwarding on private networks")
 	}
 	fmt.Fprintln(a.out, "  trusted devices can run code with your account permissions")
 	if os.Geteuid() == 0 {
@@ -234,13 +239,13 @@ func (a *app) runRemote(dir, domain string, auto, shell bool, entries []remote.E
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGTERM, os.Interrupt)
 	defer cancel()
-	listener, err := remote.Listen(auto)
+	listener, err := remote.Listen(forward)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	if auto {
-		fmt.Fprintln(a.out, "  approve forwarding in Windows…")
+	if forward != "" {
+		fmt.Fprintln(a.out, "  checking Windows connection · approve the firewall prompt…")
 		cleanup, err := remote.Forward(ctx, listener, cancel)
 		if err != nil {
 			return err
