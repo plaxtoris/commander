@@ -43,7 +43,7 @@ var toolCatalog = catalog{
 	Packages: map[string]string{
 		"azure": "2.92.0",
 		"m365":  "12.0.0",
-		"codex": "0.174.0", "claude": "2.1.336", "pi": "1.8.0",
+		"codex": "0.177.3", "claude": "2.1.346", "pi": "1.10.0",
 		"devcontainer": "0.90.0",
 		"python":       "3.13.18",
 	},
@@ -501,6 +501,31 @@ func (a *app) publishAgentPackage(name, stage string) error {
 	return nil
 }
 
+// A launcher may exist even when npm skipped the binary for this CPU.
+// Check the staged client before it can replace a working installation.
+func (a *app) verifyAgent(stage, name string) error {
+	home, err := os.MkdirTemp(stage, ".check-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(home)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	entry := filepath.Join(stage, packageEntries[name])
+	args := []string{entry, "--version"}
+	if name != "claude" {
+		args = append([]string{filepath.Join(a.packageDir("node"), "bin", "node")}, args...)
+	}
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Dir = home
+	cmd.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(a.packageDir("node"), "bin") + ":/usr/bin:/bin", "DISABLE_UPDATES=1", "PI_SKIP_VERSION_CHECK=1"}
+	out, err := cmd.Output()
+	if err != nil || !contains(strings.Fields(string(out)), a.catalog.Packages[name]) {
+		return fmt.Errorf("%s could not verify version %s on %s", name, a.catalog.Packages[name], machine)
+	}
+	return nil
+}
+
 func (a *app) installPackage(name string) error {
 	if a.packageReady(name) {
 		return nil
@@ -551,6 +576,11 @@ exec "$dir/../node/bin/node" "$dir/node_modules/@earendil-works/pi-coding-agent/
 	}
 	if !packageFilesReady(stage, name) {
 		return fmt.Errorf("%s package is missing its entry point", name)
+	}
+	if isAgent {
+		if err = a.verifyAgent(stage, name); err != nil {
+			return err
+		}
 	}
 	if err = os.WriteFile(filepath.Join(stage, ".commander-version"), []byte(a.catalog.Packages[name]), 0644); err != nil {
 		return err
@@ -634,6 +664,10 @@ func (a *app) dependenciesReady(names []string) bool {
 }
 
 func (a *app) prepareTool(tool string) error {
+	return a.prepare(tool, true)
+}
+
+func (a *app) prepare(tool string, announce bool) error {
 	deps, managed := toolDependencies[tool]
 	if !managed {
 		return nil
@@ -680,14 +714,14 @@ func (a *app) prepareTool(tool string) error {
 	if err = atomicWrite(marker, []byte{}, 0600); err != nil {
 		return err
 	}
-	announced := false
+	var p *progress
 	for _, name := range deps {
 		if a.dependencyReady(name) {
 			continue
 		}
-		if !announced {
-			fmt.Fprintln(a.errOut, "preparing "+toolLabel(tool)+"…")
-			announced = true
+		if announce && p == nil {
+			p = a.progress("tools", tool)
+			p.set(tool, "preparing", a.catalog.version(tool))
 		}
 		switch {
 		case name == "git":
@@ -700,11 +734,18 @@ func (a *app) prepareTool(tool string) error {
 			err = a.installArchive(name, a.catalog.Archives[name])
 		}
 		if err != nil {
+			if p != nil {
+				p.set(tool, "failed", "")
+			}
 			return fmt.Errorf("%s is not ready; retry the action: %w", tool, err)
 		}
 	}
-	if announced {
-		fmt.Fprintln(a.errOut, toolLabel(tool)+" ready.")
+	if p != nil {
+		if v := a.pendingAgentVersion(tool); v != "" {
+			p.set(tool, "pending", v)
+		} else {
+			p.set(tool, "ready", a.catalog.version(tool))
+		}
 	}
 	cache := filepath.Join(a.root, "tools", ".cache")
 	return errors.Join(os.RemoveAll(filepath.Join(cache, "npm")), os.RemoveAll(filepath.Join(cache, "uv")))
@@ -755,14 +796,18 @@ func (a *app) installGit() error {
 	if a.dependencyReady("git") {
 		return nil
 	}
-	commands, err := gitInstallCommands(os.Geteuid() == 0, a.terminal())
+	interactive := a.errOut != io.Discard && a.terminal()
+	commands, err := gitInstallCommands(os.Geteuid() == 0, interactive)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(a.errOut, "installing system git and CA certificates; sudo may request your password…")
 	for _, args := range commands {
 		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = a.in, a.errOut, a.errOut
+		if interactive {
+			cmd.Stdin = a.in
+		}
+		cmd.Stderr = a.errOut
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("git installation failed (%v); retry in a terminal with sudo access, or install git yourself", err)
 		}
@@ -784,15 +829,14 @@ func (a *app) setup() error {
 	if err := a.refreshAgentInstructions(); err != nil {
 		return err
 	}
-	var failures []error
-	for _, tool := range managedTools {
-		if a.toolUsed(tool) {
-			if err := a.prepareTool(tool); err != nil {
-				failures = append(failures, err)
-			}
+	var missing []string
+	current := a.installed()
+	for _, tool := range a.usedTools() {
+		if !current.dependenciesReady(toolDependencies[tool]) || a.pendingAgentVersion(tool) != "" {
+			missing = append(missing, tool)
 		}
 	}
-	return errors.Join(failures...)
+	return a.syncTools(a.progress("setup", missing...), missing, false)
 }
 
 func (a *app) doctor() error {

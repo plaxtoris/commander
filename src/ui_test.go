@@ -239,6 +239,7 @@ func TestInteractiveImport(t *testing.T) {
 	a := testApp(t)
 	mustWrite(t, filepath.Join(a.root, ".secrets/.config/gh/hosts.yml"), []byte("github.com:\n  users:\n    alice:\n      oauth_token: previous-login\n"))
 	old := addSession(t, a, "imported", ghMember("old"))
+	preparedTools(t, a)
 	addSession(t, a, "private")
 	mustWrite(t, filepath.Join(a.root, "MEMORY.md"), []byte("* Local preference.\n"))
 	s := openUI(t, a.root)
@@ -251,7 +252,7 @@ func TestInteractiveImport(t *testing.T) {
 		s.send(t, "fixture password\r")
 		s.wait(t, "delete and import?")
 		screen := terminalControls.ReplaceAllString(s.output, "")
-		for _, want := range []string{"commander.zip", "1 session, 2 accounts, memory", "permanently deletes all local", "only the contents of this archive will be restored"} {
+		for _, want := range []string{"commander.zip", "1 session, 2 accounts, memory", "check and install · github, hetzner", "permanently deletes all local", "only the contents of this archive will be restored"} {
 			if !strings.Contains(screen, want) {
 				t.Fatal("missing import detail", want)
 			}
@@ -264,7 +265,7 @@ func TestInteractiveImport(t *testing.T) {
 			}
 		}
 	}
-	s.wait(t, "imported 1 session, 2 accounts")
+	s.wait(t, "imported 1 session, 2 accounts, memory · 2 tools ready")
 	if strings.Contains(s.output, "fixture-secret") {
 		t.Fatal("import exposed login data")
 	}
@@ -451,7 +452,7 @@ func TestAgentUpdateInOpenMenus(t *testing.T) {
 	executableFixture(t, filepath.Join(dir, entry), "exit 0")
 	mustWrite(t, filepath.Join(dir, ".commander-version"), []byte("0.0.1"))
 	node := a.packageDir("node")
-	executableFixture(t, filepath.Join(node, "bin/node"), "mkdir -p \"$4/"+filepath.Dir(entry)+"\" && touch \"$4/"+entry+"\"")
+	executableFixture(t, filepath.Join(node, "bin/node"), agentInstaller(entry))
 	mustWrite(t, filepath.Join(node, ".commander-version"), []byte(a.catalog.Archives["node"].SHA256))
 	func() {
 		closeChat, err := a.agentLock("codex", true)
@@ -971,5 +972,56 @@ func TestNamedSessionSSHExportAndImportOnNewPC(t *testing.T) {
 		} else if target.hasSSH() {
 			t.Fatal("unchecked import created ~/.ssh")
 		}
+	}
+}
+
+func TestCompactToolsAndLiveProgress(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	a := testApp(t)
+	unlock, err := a.lock("tool-refresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	p := a.progress("updates", "commander", "codex")
+	p.share = true
+	p.set("commander", "ready", "")
+	p.set("codex", "installing", "88.0.0")
+	ui := openUI(t, a.root, &pty.Winsize{Rows: 14, Cols: 24})
+	ui.wait(t, "[q] quit")
+	if !strings.Contains(ui.output, "[t] tools") || !strings.Contains(ui.output, "1/2 done") {
+		t.Fatal("missing progress or shortcut", ui.output)
+	}
+	ui.send(t, "t")
+	ui.wait(t, "[esc] back")
+	if !strings.Contains(ui.output, "installing") {
+		t.Fatal("missing live item", ui.output)
+	}
+	p.set("codex", "failed", "")
+	ui.wait(t, "[r] retry")
+	ui.send(t, "j")
+	ui.wait(t, "install failed")
+	ui.send(t, "q")
+	ui.wait(t, "[q] quit")
+	ui.send(t, "q")
+	if err = ui.command.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(terminalControls.ReplaceAllString(ui.output, ""), "\n") {
+		for _, part := range strings.Split(line, "\r") {
+			if textWidth(part) > 24 {
+				t.Fatalf("wide output %q", part)
+			}
+		}
+	}
+}
+
+func TestInterruptedToolCheckCanBeRetried(t *testing.T) {
+	a := testApp(t)
+	p := a.progress("updates", "codex")
+	p.share = true
+	p.set("codex", "checking", "")
+	if items := a.activity(); len(items) != 1 || !items[0].failed() {
+		t.Fatal("stale worker", items)
 	}
 }

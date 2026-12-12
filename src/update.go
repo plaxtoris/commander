@@ -45,7 +45,7 @@ func (a *app) start() error {
 	}
 	done := make(chan struct{})
 	defer close(done)
-	delay := a.scheduleUpdate(!a.localBuild)
+	delay := a.scheduleUpdate(true)
 	go func() {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
@@ -77,6 +77,14 @@ func (a *app) scheduleUpdate(startup bool) time.Duration {
 	if !startup && delay > 0 {
 		return delay
 	}
+	_ = a.launchUpdate(startup)
+	if delay > 0 {
+		return delay
+	}
+	return updateInterval
+}
+
+func (a *app) launchUpdate(startup bool) error {
 	args := []string{"update-check"}
 	if startup {
 		args = append(args, "startup")
@@ -84,13 +92,11 @@ func (a *app) scheduleUpdate(startup bool) time.Duration {
 	cmd := exec.Command(filepath.Join(a.root, "commander"), a.scopedUpdateArgs(args)...)
 	cmd.Env = append(os.Environ(), "COMMANDER_HOME="+a.root)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err == nil {
-		go cmd.Wait()
+	if err := cmd.Start(); err != nil {
+		return err
 	}
-	if delay > 0 {
-		return delay
-	}
-	return updateInterval
+	go cmd.Wait()
+	return nil
 }
 
 func (a *app) backgroundUpdate(startup bool) error {
@@ -101,22 +107,44 @@ func (a *app) backgroundUpdate(startup bool) error {
 		}
 		return err
 	}
-	if a.updateDelay() > 0 {
-		defer unlock()
-		if startup {
-			_, err = a.stageRelease()
+	due := a.updateDelay() == 0
+	if !startup && !due {
+		unlock()
+		return nil
+	}
+	release, err := a.lock("tool-refresh")
+	if err != nil {
+		unlock()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil
 		}
 		return err
 	}
-	err = a.markUpdateCheck()
+	defer release()
+	tools := a.usedTools()
+	p := a.progress("updates", append([]string{"commander"}, tools...)...)
+	p.share = true
+	p.set("commander", "checking", "")
+	if due {
+		err = a.markUpdateCheck()
+	}
+	var ready bool
 	if err == nil {
-		_, err = a.stageRelease()
+		ready, err = a.stageRelease(p)
 	}
 	unlock()
-	if err == nil {
+	switch {
+	case err != nil:
+		p.set("commander", "check failed", "")
+	case ready:
+		p.set("commander", "pending", "")
+	default:
+		p.set("commander", "ready", "")
+	}
+	if due && err == nil {
 		a.cleanupAfterUpdate()
 	}
-	return errors.Join(err, a.refreshTools())
+	return errors.Join(err, a.runTools(p, tools, true))
 }
 
 func (a *app) markUpdateCheck() error {
@@ -354,9 +382,7 @@ func (a *app) restartCommander(args []string) error {
 		}
 	}
 	env = append(env, "COMMANDER_HOME="+a.root)
-	if len(args) == 0 {
-		env = append(env, "COMMANDER_RESTARTED="+a.root)
-	}
+	env = append(env, "COMMANDER_RESTARTED="+a.root)
 	// Replace this process, preserving cwd, terminal, streams and exit status.
 	if err := syscall.Exec(path, append([]string{path}, a.scopedUpdateArgs(args)...), env); err != nil {
 		return fmt.Errorf("Commander was updated but could not restart; start ./commander again: %w", err)
@@ -409,7 +435,45 @@ func (a *app) verifyReleaseAccount(ctx context.Context) error {
 	return nil
 }
 
+func (a *app) manualUpdate(checkRelease bool) error {
+	if err := a.ensure(); err != nil {
+		return err
+	}
+	unlock, err := a.waitLock("tool-refresh")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	tools := a.usedTools()
+	p := a.progress("updates", append([]string{"commander"}, tools...)...)
+	p.share = true
+	state := "ready"
+	var releaseErr error
+	if checkRelease {
+		p.set("commander", "checking", "")
+		var applied bool
+		applied, releaseErr = a.updateWithProgress(p)
+		if applied {
+			return a.restartCommander([]string{"update-tools"})
+		}
+		if releaseErr != nil {
+			state = "check failed"
+		}
+	} else if os.Getenv("COMMANDER_RESTARTED") == a.root {
+		state = "updated"
+	}
+	p.set("commander", state, buildVersion)
+	if releaseErr == nil {
+		a.cleanupAfterUpdate()
+	}
+	return errors.Join(releaseErr, a.refreshAgentInstructions(), a.runTools(p, tools, true))
+}
+
 func (a *app) update() (bool, error) {
+	return a.updateWithProgress(nil)
+}
+
+func (a *app) updateWithProgress(p *progress) (bool, error) {
 	if err := a.ensure(); err != nil {
 		return false, err
 	}
@@ -424,7 +488,7 @@ func (a *app) update() (bool, error) {
 	// A window can activate the previous pending release while we fetch its
 	// successor. Recheck the latest release against the new installation.
 	for range 2 {
-		ready, err := a.stageRelease()
+		ready, err := a.stageRelease(p)
 		if err != nil || !ready {
 			return false, err
 		}
@@ -437,7 +501,7 @@ func (a *app) update() (bool, error) {
 
 // Download under the update lock. Publication and activation share only a
 // short local lock, so opening the menu never waits for the network.
-func (a *app) stageRelease() (bool, error) {
+func (a *app) stageRelease(p *progress) (bool, error) {
 	if a.localBuild {
 		return false, nil
 	}
@@ -518,6 +582,9 @@ func (a *app) stageRelease() (bool, error) {
 	current, ready, err := a.releaseStatus(expected)
 	if err != nil || ready || current == expected {
 		return ready, err
+	}
+	if p != nil {
+		p.set("commander", "downloading", "")
 	}
 	if stage == "" {
 		if err = createStage(); err != nil {

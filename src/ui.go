@@ -141,6 +141,7 @@ type view struct {
 	rows              []row
 	refresh           <-chan struct{}
 	updates           func() menuUpdates
+	live              bool
 }
 
 func heading(title string) uiLine {
@@ -173,10 +174,11 @@ func (a *app) clearHeading(title string) {
 type menuUpdates struct {
 	restart bool
 	agents  []string
+	steps   []step
 }
 
 func (a *app) menuUpdates(showCommanderUpdate bool) menuUpdates {
-	u := menuUpdates{restart: showCommanderUpdate && a.restartReady()}
+	u := menuUpdates{restart: showCommanderUpdate && a.restartReady(), steps: a.activity()}
 	for _, service := range services {
 		if tool := agents[service]; tool != "" {
 			if version := a.pendingAgentVersion(tool); version != "" {
@@ -251,6 +253,11 @@ func (u menuUpdates) lines(width, rows int) []uiLine {
 			lines = append(lines, quietHint(hint, width))
 		}
 	}
+	if len(lines) < rows && slices.ContainsFunc(u.steps, step.active) {
+		lines = append(lines, progressLine(u.steps, width))
+	} else if len(lines) < rows && slices.ContainsFunc(u.steps, step.failed) {
+		lines = append(lines, uiLine{{"! check [t] tools", "33"}})
+	}
 	if len(lines) == 0 {
 		return []uiLine{nil}
 	}
@@ -324,7 +331,11 @@ func (a *app) list(v view, at int) (string, int, error) {
 		}
 		top := []uiLine{heading(v.title), buildDivider(limit)}
 		hintRows := max(1, height-len(top)-len(foot)-len(notice)-min(3, len(body))-1)
-		top = append(top, updates.lines(limit, hintRows)...)
+		if v.live {
+			top = append(top, progressLine(updates.steps, limit))
+		} else {
+			top = append(top, updates.lines(limit, hintRows)...)
+		}
 		top = append(top, notice...)
 		room := max(1, height-len(top)-len(foot)-1)
 		// Details follow the list while it keeps room for a few rows.
@@ -374,6 +385,9 @@ func (a *app) list(v view, at int) (string, int, error) {
 		fmt.Fprint(a.out, screen.String())
 		key, err := a.listKey(v, watchFD, &updates)
 		if key == "redraw" {
+			if v.live {
+				return "refresh", selected, nil
+			}
 			continue
 		}
 		if err != nil {
@@ -440,7 +454,7 @@ func (a *app) listKey(v view, watchFD int, shown *menuUpdates) (string, error) {
 				watchFD, fds[1].Fd = -1, -1
 			}
 		}
-		if next := v.updates(); next.restart != shown.restart || !slices.Equal(next.agents, shown.agents) {
+		if next := v.updates(); next.restart != shown.restart || !slices.Equal(next.agents, shown.agents) || !slices.Equal(next.steps, shown.steps) {
 			*shown = next
 			return "redraw", nil
 		}

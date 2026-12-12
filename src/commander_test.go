@@ -483,9 +483,9 @@ func TestUIHelper(t *testing.T) {
 	if endpoint := os.Getenv("COMMANDER_UI_SERVICE_URL"); endpoint != "" {
 		serviceHTTP = redirectServiceFixture(endpoint)
 	}
+	a.latest = func(_ context.Context, _ string, _ catalog) (toolRelease, error) { return toolRelease{}, nil }
 	if url := os.Getenv("COMMANDER_UI_UPDATE_URL"); url != "" {
 		releaseURL = url
-		a.latest = func(_ context.Context, _ string, _ catalog) (toolRelease, error) { return toolRelease{}, nil }
 		a.releaseRun = func(context.Context, []string) ([]byte, error) {
 			return nil, errors.New("private release fixture unavailable")
 		}

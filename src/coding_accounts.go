@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -117,8 +118,7 @@ func (a *app) agentCommand(tool string, args ...string) (*exec.Cmd, error) {
 	return exec.Command(path, argv...), nil
 }
 
-// Native Claude Code owns its subscription credentials. The portable record
-// contains only the account type, or a user owned API key for Claude Code.
+// The account marker stays separate from the login maintained by Claude Code.
 type claudeAccount struct {
 	Type string `json:"type"`
 	Key  string `json:"key,omitempty"`
@@ -145,8 +145,7 @@ func (a *app) readClaudeAccount(m member) (claudeAccount, string, error) {
 	return account, filepath.Join(dir, account.Type), nil
 }
 
-// A portable subscription record survives import even when Claude needs a
-// fresh browser login on this machine. Let its native client report that state.
+// Let the native client check the restored subscription.
 func (a *app) claudeHealth(m member) string {
 	unlock, err := a.nativeLoginLock(m, true)
 	if err != nil {
@@ -540,8 +539,97 @@ func (a *app) connectCoding(service, label string) (member, error) {
 // local settings and tools are deliberately outside the credential format.
 func codingFile(name string) bool {
 	p := strings.Split(name, "/")
+	if len(p) == 5 {
+		return p[0] == "coding" && p[1] == "claude" && codingLabel.MatchString(p[2]) && p[3] == "native" &&
+			(p[4] == ".credentials.json" || p[4] == ".claude.json")
+	}
 	return len(p) == 4 && p[0] == "coding" && codingService(p[1]) && codingLabel.MatchString(p[2]) && p[3] == credentialFiles[p[1]]
 }
+
+// Keep only the subscription and its identity. Project trust, history,
+// hooks, device settings and unrelated provider logins stay on the source.
+type claudeSession struct {
+	OAuth claudeOAuth `json:"claudeAiOauth"`
+	claudeProfile
+}
+
+type claudeProfile struct {
+	Identity  *claudeIdentity `json:"oauthAccount,omitempty"`
+	Onboarded bool            `json:"hasCompletedOnboarding,omitempty"`
+}
+
+type claudeOAuth struct {
+	Access       string   `json:"accessToken"`
+	Refresh      string   `json:"refreshToken,omitempty"`
+	Expires      int64    `json:"expiresAt,omitempty"`
+	Scopes       []string `json:"scopes,omitempty"`
+	Subscription string   `json:"subscriptionType,omitempty"`
+	Tier         string   `json:"rateLimitTier,omitempty"`
+}
+
+type claudeIdentity struct {
+	ID           string `json:"accountUuid"`
+	Email        string `json:"emailAddress,omitempty"`
+	Organization string `json:"organizationUuid,omitempty"`
+}
+
+func (s claudeSession) valid() bool {
+	o := s.OAuth
+	if o.Access == "" || !printable(o.Access, 32768) || !printable(o.Refresh, 32768) || o.Expires < 0 ||
+		len(o.Scopes) > 128 || !printable(o.Subscription, 256) || !printable(o.Tier, 256) {
+		return false
+	}
+	for _, scope := range o.Scopes {
+		if !printable(scope, 256) {
+			return false
+		}
+	}
+	id := s.Identity
+	return id == nil || id.ID != "" && printable(id.ID, 128) && printable(id.Email, 512) && printable(id.Organization, 128)
+}
+
+func (s *storage) claudeSession(key string) (claudeSession, error) {
+	dir := filepath.Join("coding", "claude", key, "native")
+	data, err := s.read(filepath.Join(dir, ".credentials.json"))
+	if err != nil || data == nil {
+		return claudeSession{}, err
+	}
+	var tokens struct {
+		OAuth claudeOAuth `json:"claudeAiOauth"`
+	}
+	if json.Unmarshal(data, &tokens) != nil {
+		return claudeSession{}, nil
+	}
+	login := claudeSession{OAuth: tokens.OAuth}
+	if !login.valid() {
+		return claudeSession{}, nil
+	}
+	config, err := s.read(filepath.Join(dir, ".claude.json"))
+	if err != nil {
+		return claudeSession{}, err
+	}
+	if json.Unmarshal(config, &login.claudeProfile) != nil || !login.valid() {
+		login.claudeProfile = claudeProfile{}
+	}
+	return login, nil
+}
+
+// The CLI can rotate a token while a chat is open. Never combine different
+// revisions of the same selected account in one snapshot.
+func (s *storage) checkAgentSnapshot() error {
+	for path, before := range s.originals {
+		name, ok := strings.CutPrefix(path, ".secrets/coding/")
+		if !ok || !strings.HasSuffix(name, "auth.json") && !strings.HasSuffix(name, ".credentials.json") {
+			continue
+		}
+		after, err := s.read("coding/" + name)
+		if err != nil || !bytes.Equal(before, after) {
+			return errors.New("agent login changed during export. retry export")
+		}
+	}
+	return nil
+}
+
 func (s *storage) codingState(service string, members []member) (object, error) {
 	out := object{}
 	for _, m := range members {
@@ -563,7 +651,9 @@ func validCodingRecord(service string, v any) bool {
 	o := obj(v)
 	switch service {
 	case "codex":
-		return textValue(obj(o["tokens"])["access_token"]) != ""
+		token := textValue(obj(o["tokens"])["access_token"])
+		key := textValue(o["OPENAI_API_KEY"])
+		return token != "" && printable(token, 32768) || key != "" && printable(key, 8192)
 	case "claude":
 		var account claudeAccount
 		return json.Unmarshal(encode(v), &account) == nil && account.valid() && len(o) <= 2 && (len(o) == 1 || o["key"] != nil)

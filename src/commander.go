@@ -143,7 +143,7 @@ Sessions
   commander session shell NAME             opens a shell with its selection
   commander export                         saves selected sessions, memory and optional ~/.ssh
   commander export SESSION                 saves a session, logins, memory, agent settings and optional ~/.ssh
-  commander import [FILE.zip]              replaces local profile data when included, optionally restores ~/.ssh
+  commander import [FILE.zip]              restores a profile, prepares its tools and optionally restores ~/.ssh
   commander context                        shows the session scope and selectors
   commander overview [SESSION]             checks account status
 
@@ -278,27 +278,11 @@ func (a *app) command(args []string) error {
 		return a.up(args[1])
 	case "doctor":
 		return a.doctor()
-	case "update":
+	case "update", "update-tools":
 		if len(args) != 1 {
 			return errors.New("usage: commander update")
 		}
-		updated, err := a.update()
-		if err != nil {
-			return err
-		}
-		if updated {
-			return a.restartCommander([]string{"update-tools"})
-		}
-		fallthrough
-	case "update-tools":
-		if err := a.ensure(); err != nil {
-			return err
-		}
-		if err := a.refreshAgentInstructions(); err != nil {
-			return err
-		}
-		a.cleanupAfterUpdate()
-		return a.refreshTools()
+		return a.manualUpdate(args[0] == "update")
 	case "update-check":
 		return a.backgroundUpdate(len(args) == 2 && args[1] == "startup")
 	case "export", "import":
@@ -630,7 +614,14 @@ func (a *app) nativeRun(tool string, args []string, capture bool, extra map[stri
 	if tokenService(tool) {
 		return a.tokenRun(tool, args, capture)
 	}
-	if err := a.prepareTool(tool); err != nil {
+	// Account checks can run behind the menu. Leave its output and input alone.
+	prep := a
+	if capture && tool != "devcontainer" {
+		quiet := *a
+		quiet.errOut = io.Discard
+		prep = &quiet
+	}
+	if err := prep.prepareTool(tool); err != nil {
 		return nil, &toolPreparationError{err}
 	}
 	if tool == "docker" || tool == "docker-compose" || tool == "devcontainer" {

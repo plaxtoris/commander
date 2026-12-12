@@ -269,6 +269,15 @@ func TestOverviewReportsInvalidLogin(t *testing.T) {
 	}
 }
 
+func agentInstaller(entry string) string {
+	return `if [ "$2" = "--version" ]; then exec "$1" --version; fi
+for pkg do :; done
+file="$4/` + entry + `"
+mkdir -p "$(dirname "$file")"
+printf '#!/bin/sh\necho %s\n' "${pkg##*@}" > "$file"
+chmod 755 "$file"`
+}
+
 func fakeNode(t *testing.T, a *app) {
 	t.Helper()
 	script := `#!/bin/sh

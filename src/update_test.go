@@ -593,3 +593,166 @@ func TestRuntimeMigration(t *testing.T) {
 		t.Fatal("expected a single empty lock file", info, err)
 	}
 }
+
+func TestStartupChecksUsedToolsInsideTheHour(t *testing.T) {
+	a := testApp(t)
+	a.localBuild = true
+	if err := a.markUpdateCheck(); err != nil {
+		t.Fatal(err)
+	}
+	node := filepath.Join(a.packageDir("node"), "bin/node")
+	mustWrite(t, filepath.Join(a.packageDir("node"), ".commander-version"), []byte(a.catalog.Archives["node"].SHA256))
+	executableFixture(t, node, agentInstaller(packageEntries["codex"]))
+	mustWrite(t, filepath.Join(a.root, "tools/.requested/codex"), nil)
+	var hits atomic.Int32
+	a.latest = func(_ context.Context, name string, c catalog) (toolRelease, error) {
+		switch name {
+		case "node":
+			return toolRelease{Version: c.Archives["node"].Version}, nil
+		case "codex":
+			hits.Add(1)
+			return toolRelease{Version: "90.1.0"}, nil
+		default:
+			return toolRelease{}, fmt.Errorf("unexpected lookup %s", name)
+		}
+	}
+	for i, startup := range []bool{true, false, true} {
+		if err := a.backgroundUpdate(startup); err != nil {
+			t.Fatal(err)
+		}
+		if got := packageVersion(a.packageDir("codex")); got != "90.1.0" {
+			t.Fatal("not updated on startup", got)
+		}
+		if i == 0 {
+			executableFixture(t, node, "exit 99")
+		}
+	}
+	if hits.Load() != 2 {
+		t.Fatal("unexpected startup count", hits.Load())
+	}
+	a.latest = func(_ context.Context, name string, _ catalog) (toolRelease, error) {
+		if name == "codex" {
+			return toolRelease{Version: "91.0.0"}, nil
+		}
+		return toolRelease{}, nil
+	}
+	executableFixture(t, node, "if [ \"$2\" = --version ]; then echo 0.1.0; exit 0; fi\n"+agentInstaller(packageEntries["codex"]))
+	if err := a.backgroundUpdate(true); err == nil || !strings.Contains(err.Error(), "verify version") {
+		t.Fatal("unverified client published", err)
+	}
+	if packageVersion(a.packageDir("codex")) != "90.1.0" {
+		t.Fatal("lost working client")
+	}
+	steps := a.activity()
+	if len(steps) != 2 || steps[1].Name != "codex" || steps[1].State != "failed" || steps[1].Version != "90.1.0" {
+		t.Fatal(steps)
+	}
+}
+
+func TestImportPlansOnlySelectedToolsAndRetriesWithoutReplacingProfile(t *testing.T) {
+	source, target := testApp(t), testApp(t)
+	m := member{Service: "codex", Key: jsonKey("agent"), Account: "agent"}
+	mustWrite(t, filepath.Join(source.root, ".secrets/coding/codex/agent/auth.json"), encode(object{"tokens": object{"access_token": "fake-login"}}))
+	s := addSession(t, source, "tablet", m)
+	addSession(t, source, "other", ghMember("other"))
+	p, err := source.sessionArchive(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.requiredTools(), []string{"codex"}) {
+		t.Fatal("wrong plan", p.requiredTools())
+	}
+	node := filepath.Join(target.packageDir("node"), "bin/node")
+	mustWrite(t, filepath.Join(target.packageDir("node"), ".commander-version"), []byte(target.catalog.Archives["node"].SHA256))
+	executableFixture(t, node, "echo fake-login >&2; exit 99")
+	var checked atomic.Int32
+	target.latest = func(_ context.Context, name string, _ catalog) (toolRelease, error) {
+		if name == "codex" {
+			checked.Add(1)
+			return toolRelease{Version: "88.1.2"}, nil
+		}
+		if name != "node" {
+			t.Errorf("unexpected lookup %s", name)
+		}
+		return toolRelease{}, nil
+	}
+	message, err := target.importProfile(p)
+	if err != nil || !strings.Contains(message, "imported") || !strings.Contains(message, "retry") || checked.Load() != 1 {
+		t.Fatal(message, err)
+	}
+	before, err := target.findSession("tablet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(target.errOut.(*bytes.Buffer).String(), "fake-login") || strings.Contains(string(encode(target.activity())), "fake-login") {
+		t.Fatal("installer diagnostics leaked")
+	}
+	executableFixture(t, node, agentInstaller(packageEntries["codex"]))
+	if err = target.refreshTools(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := target.findSession("tablet")
+	if err != nil || after.ID != before.ID || packageVersion(target.packageDir("codex")) != "88.1.2" {
+		t.Fatal("could not recover independently", err)
+	}
+	message, err = target.importProfile(p)
+	if err != nil || !strings.Contains(message, "1 tool ready") || checked.Load() != 3 {
+		t.Fatal(message, err)
+	}
+}
+
+func TestPlanUsesLocalToolMappings(t *testing.T) {
+	members := []member{}
+	for _, service := range []string{"github", "litellm", "codex", "claude", "office", "hetzner", "azure", "gcloud", "google", "dockerhub", "confluence"} {
+		members = append(members, member{Service: service, Key: jsonKey("work"), Account: "work"})
+	}
+	p := profileArchive{Accounts: append(members, ghMember("extra")), Profile: selections{Profiles: map[string][]member{"work": members, "other": members}, Scopes: map[string][]string{"work": {"company/*"}}}}
+	want := []string{"gh", "az", "m365", "hcloud", "gcloud", "pi", "codex", "claude"}
+	if !reflect.DeepEqual(p.requiredTools(), want) {
+		t.Fatal(p.requiredTools())
+	}
+	p.Profile.Profiles = nil
+	if !reflect.DeepEqual(p.requiredTools(), []string{"git"}) {
+		t.Fatal(p.requiredTools())
+	}
+	p.Profile.Scopes = nil
+	if len(p.requiredTools()) != 0 {
+		t.Fatal("installed unselected tools")
+	}
+}
+
+func TestOfflineRegistryStillRepairsTools(t *testing.T) {
+	a := testApp(t)
+	fakeNode(t, a)
+	mustWrite(t, filepath.Join(a.root, "tools/.requested/m365"), nil)
+	a.latest = func(context.Context, string, catalog) (toolRelease, error) {
+		return toolRelease{}, errors.New("offline")
+	}
+	if err := a.refreshTools(); err == nil || !a.packageReady("m365") {
+		t.Fatal("offline fallback", err)
+	}
+	if status := a.activity(); len(status) != 1 || status[0].State != "check failed" {
+		t.Fatal(status)
+	}
+}
+
+func TestManualUpdateContinuesAfterReleaseError(t *testing.T) {
+	a := testApp(t)
+	useRelease(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "invalid manifest") })
+	fakeNode(t, a)
+	mustWrite(t, filepath.Join(a.root, "tools/.requested/m365"), nil)
+	a.latest = func(_ context.Context, name string, c catalog) (toolRelease, error) {
+		if name == "m365" {
+			return toolRelease{Version: "90.0.0"}, nil
+		}
+		return toolRelease{Version: c.Archives[name].Version}, nil
+	}
+	err := a.command([]string{"update"})
+	if err == nil || !strings.Contains(err.Error(), "checksum") || packageVersion(a.packageDir("m365")) != "90.0.0" {
+		t.Fatal("release failure prevented tool updates", err)
+	}
+	items := a.activity()
+	if len(items) != 2 || !items[0].failed() || items[1].State != "installed" {
+		t.Fatal(items)
+	}
+}

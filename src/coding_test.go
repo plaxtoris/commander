@@ -550,7 +550,7 @@ func TestActiveAgentDefersPackageUpdate(t *testing.T) {
 			}
 			mustWrite(t, filepath.Join(dir, ".commander-version"), []byte(old))
 			node := filepath.Join(a.packageDir("node"), "bin/node")
-			executableFixture(t, node, "mkdir -p \"$4/"+filepath.Dir(entry)+"\" && touch \"$4/"+entry+"\"")
+			executableFixture(t, node, agentInstaller(entry))
 			mustWrite(t, filepath.Join(a.packageDir("node"), ".commander-version"), []byte(a.catalog.Archives["node"].SHA256))
 			version := "88.0.0"
 			a.latest = func(_ context.Context, name string, _ catalog) (toolRelease, error) {
@@ -637,7 +637,7 @@ func TestAgentCanStartDuringPackageDownload(t *testing.T) {
 	finish := filepath.Join(a.root, "finish")
 	executableFixture(t, filepath.Join(a.packageDir("node"), "bin/node"),
 		"touch "+quote(downloading)+"\nwhile ! test -e "+quote(finish)+"; do sleep 0.02; done\n"+
-			"mkdir -p \"$4/"+filepath.Dir(entry)+"\" && touch \"$4/"+entry+"\"")
+			agentInstaller(entry))
 	installed := make(chan error, 1)
 	go func() { installed <- a.installPackage(tool) }()
 	defer func() {

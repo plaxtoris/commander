@@ -469,3 +469,97 @@ func TestSSHRejectsExternalLinkChainsAndLargeFiles(t *testing.T) {
 		t.Fatal("followed the top level symlink on import")
 	}
 }
+
+func TestEncryptedAgentLoginsBetweenInstallations(t *testing.T) {
+	from, to := testApp(t), testApp(t)
+	claude := member{Service: "claude", Key: jsonKey("work"), Account: "work"}
+	codex := member{Service: "codex", Key: jsonKey("work"), Account: "work"}
+	s := addSession(t, from, "tablet", claude, codex)
+	dir, _ := from.codingDir(claude)
+	mustWrite(t, filepath.Join(dir, "account.json"), encode(claudeAccount{Type: "native"}))
+	login := claudeOAuth{Access: "fictional-access", Refresh: "fictional-refresh", Expires: 2300000000000, Scopes: []string{"user:inference"}, Subscription: "pro", Tier: "standard"}
+	id := claudeIdentity{ID: "test-id", Organization: "fixture-org", Email: "fixture@example.invalid"}
+	native := filepath.Join(dir, "native")
+	mustWrite(t, filepath.Join(native, ".credentials.json"), encode(object{"claudeAiOauth": login, "unrelated": "excluded"}))
+	mustWrite(t, filepath.Join(native, ".claude.json"), encode(object{"oauthAccount": id, "hasCompletedOnboarding": true, "projects": object{"excluded": true}, "device": "excluded"}))
+	mustWrite(t, filepath.Join(native, "history.jsonl"), []byte("excluded"))
+	mustWrite(t, filepath.Join(from.root, ".secrets/coding/claude/other/native/.credentials.json"), []byte("excluded"))
+	cache := object{"auth_mode": "chatgpt", "tokens": object{"access_token": "fictional-codex", "refresh_token": "fictional-codex-refresh", "id_token": "fixture", "account_id": "account"}}
+	codexDir, _ := from.codingDir(codex)
+	mustWrite(t, filepath.Join(codexDir, "auth.json"), encode(cache))
+	p, err := from.exportSnapshot([]string{s.ID}, false)
+	if err != nil || len(p.Claude) != 1 || bytes.Contains(encode(p), []byte("excluded")) {
+		t.Fatal("wrong export scope", err)
+	}
+	path := filepath.Join(t.TempDir(), "tablet.zip")
+	if err = writeArchive(path, p, "fixture password", false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(raw, []byte("fictional")) {
+		t.Fatal("unencrypted data", err)
+	}
+	if _, err = readArchive(path, "incorrect"); err == nil {
+		t.Fatal("incorrect password accepted")
+	}
+	read, err := readArchive(path, "fixture password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = to.restoreArchive(read); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := to.findSession("tablet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := to.exportSnapshot([]string{restored.ID}, false)
+	if err != nil || !reflect.DeepEqual(out.Claude["work"], claudeSession{OAuth: login, claudeProfile: claudeProfile{Identity: &id, Onboarded: true}}) || !reflect.DeepEqual(out.Logins["codex"]["work"], cache) {
+		t.Fatal("lost native login fields", err)
+	}
+	for _, file := range []string{"claude/work/native/.credentials.json", "claude/work/native/.claude.json", "codex/work/auth.json"} {
+		info, err := os.Stat(filepath.Join(to.root, ".secrets/coding", file))
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("incorrect login permissions", err)
+		}
+	}
+	for _, bad := range []string{"other", "../work"} {
+		read.Claude[bad] = p.Claude["work"]
+		if _, err = normalizeArchive(read); err == nil {
+			t.Fatal("accepted out of scope subscription")
+		}
+		delete(read.Claude, bad)
+	}
+	read.Claude["work"] = claudeSession{}
+	if _, err = normalizeArchive(read); err == nil {
+		t.Fatal("accepted empty session")
+	}
+	read.Claude = nil
+	if _, err = normalizeArchive(read); err != nil || !strings.Contains(read.preview(), "sign in again") {
+		t.Fatal("legacy subscription needs a clear sign in hint", err)
+	}
+	if err = os.Rename(filepath.Join(native, ".credentials.json"), filepath.Join(native, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink("other", filepath.Join(native, ".credentials.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = from.exportSnapshot([]string{s.ID}, false); err == nil {
+		t.Fatal("export followed a credential link")
+	}
+}
+
+func TestAgentSnapshotRejectsRotation(t *testing.T) {
+	a := testApp(t)
+	path := "coding/codex/work/auth.json"
+	file := filepath.Join(a.root, ".secrets", path)
+	mustWrite(t, file, []byte("previous"))
+	store := newStorage(a.root)
+	if _, err := store.read(path); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, file, []byte("changed"))
+	if err := store.checkAgentSnapshot(); err == nil {
+		t.Fatal("overlapping refresh ignored")
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -126,6 +127,9 @@ func latestTool(ctx context.Context, name string, c catalog) (toolRelease, error
 	var err error
 	if pkg := npmPackages[name]; pkg != "" {
 		err = releaseJSON(ctx, "https://registry.npmjs.org/"+url.PathEscape(pkg)+"/latest", &r)
+		if err == nil && !stableVersion.MatchString(r.Version) {
+			err = errors.New("invalid npm release version")
+		}
 		return r, err
 	}
 	if name == "azure" {
@@ -238,25 +242,34 @@ func latestTool(ctx context.Context, name string, c catalog) (toolRelease, error
 	return r, nil
 }
 
-// Query independent upstreams together, then install in dependency order under
-// the normal setup lock. One failed upstream never prevents the others updating.
-func (a *app) refreshTools() error {
-	unlock, err := a.lock("tool-refresh")
-	if err != nil {
-		return nil
+func (c catalog) version(tool string) string {
+	deps := toolDependencies[tool]
+	name := deps[len(deps)-1]
+	if spec, ok := c.Archives[name]; ok {
+		return spec.Version
 	}
-	defer unlock()
+	return c.Packages[name]
+}
+
+func (a *app) usedTools() []string {
 	var used []string
 	for _, tool := range managedTools {
 		if a.toolUsed(tool) {
 			used = append(used, tool)
 		}
 	}
-	return a.refreshPackages(used)
+	return used
 }
 
-func (a *app) refreshPackages(tools []string) error {
-	current := a.installedCatalog(a.catalog)
+func (a *app) installed() *app {
+	current := *a
+	current.catalog = a.installedCatalog(a.catalog)
+	return &current
+}
+
+// Query shared runtimes once, in parallel. Keep the working catalog as the
+// floor when a registry is unreachable or publishes an older version.
+func (a *app) releases(tools []string, current catalog) (catalog, map[string]error) {
 	next := current.copy()
 	names := map[string]bool{}
 	for _, tool := range tools {
@@ -277,27 +290,96 @@ func (a *app) refreshPackages(tools []string) error {
 	for name := range names {
 		go func() { r, e := a.latest(ctx, name, current); ch <- result{name, r, e} }()
 	}
-	var failures []error
+	errorsByName := map[string]error{}
 	for range names {
 		v := <-ch
 		if v.err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", v.name, v.err))
+			errorsByName[v.name] = fmt.Errorf("%s: %w", v.name, v.err)
 			continue
 		}
 		next.apply(v.name, v.r)
 	}
-	updater := *a
-	updater.catalog = next
-	updater.errOut = io.Discard
-	for _, tool := range tools {
-		if err := updater.prepareTool(tool); err != nil {
-			failures = append(failures, err)
-		} else if agentService(tool) != "" {
-			if version := a.pendingAgentVersion(tool); version != "" {
-				fmt.Fprintf(a.errOut, "%s %s ready for the next launch after open %s sessions close.\n", tool, version, tool)
+	return next, errorsByName
+}
+
+func (a *app) refreshTools() error {
+	return a.refreshPackages(a.usedTools())
+}
+
+func (a *app) refreshPackages(tools []string) error {
+	return a.syncTools(a.progress("updates", tools...), tools, true)
+}
+
+func (a *app) syncTools(p *progress, tools []string, lookup bool) error {
+	if len(tools) == 0 {
+		return nil
+	}
+	unlock, err := a.waitLock("tool-refresh")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	p.share = true
+	return a.runTools(p, tools, lookup)
+}
+
+func (a *app) runTools(p *progress, tools []string, lookup bool) error {
+	working := a.installed()
+	current := working.catalog
+	next := current
+	var issues map[string]error
+	if lookup && len(tools) > 0 {
+		for i := range p.items {
+			if p.items[i].State == "waiting" {
+				p.items[i].State = "checking"
 			}
 		}
+		p.show(len(p.items) - len(tools))
+		next, issues = a.releases(tools, current)
 	}
-	a.catalog = a.installedCatalog(current)
+	updater := *a
+	updater.catalog = next
+	var failures []error
+	for _, name := range slices.Sorted(maps.Keys(issues)) {
+		failures = append(failures, issues[name])
+	}
+	for _, tool := range tools {
+		ready := working.dependenciesReady(toolDependencies[tool])
+		version := next.version(tool)
+		state := "ready"
+		if !ready || !updater.dependenciesReady(toolDependencies[tool]) || a.pendingAgentVersion(tool) != "" {
+			state = "installed"
+			action := "installing"
+			if ready || packageVersion(a.packageDir(tool)) != "" {
+				state, action = "updated", "updating"
+			}
+			p.set(tool, action, version)
+		}
+		err := updater.prepare(tool, false)
+		if state != "ready" || err != nil {
+			working = a.installed()
+		}
+		version = working.catalog.version(tool)
+		pending := a.pendingAgentVersion(tool)
+		switch {
+		case err != nil:
+			failures = append(failures, err)
+			state = "failed"
+			if !ready {
+				version = ""
+			}
+		case pending != "":
+			state, version = "pending", pending
+		case !working.dependenciesReady(toolDependencies[tool]):
+			state, version = "failed", ""
+			failures = append(failures, fmt.Errorf("%s is not ready. retry setup", tool))
+		}
+		for _, dep := range toolDependencies[tool] {
+			if issues[dep] != nil && state != "failed" && state != "pending" {
+				state = "check failed"
+			}
+		}
+		p.set(tool, state, version)
+	}
 	return errors.Join(failures...)
 }

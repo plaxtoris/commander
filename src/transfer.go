@@ -79,6 +79,19 @@ func normalizeArchive(p profileArchive) (profileArchive, error) {
 	if named != len(p.LoginNames) || len(grouped) != len(p.Logins) {
 		return p, errFormat
 	}
+	if len(p.Claude) > 0 {
+		selected := map[string]bool{}
+		for _, m := range p.sessionAccounts() {
+			if m.Service == "claude" {
+				selected[m.selector()] = true
+			}
+		}
+		for key, login := range p.Claude {
+			if !selected[key] || obj(p.Logins["claude"][key])["type"] != "native" || !login.valid() {
+				return p, errFormat
+			}
+		}
+	}
 	for service, members := range grouped {
 		state := p.Logins[service]
 		selected, err := selectLogins(service, state, members)
@@ -136,6 +149,24 @@ func (a *app) archiveSessions(sessions []session, memory *string) (profileArchiv
 			return p, err
 		}
 	}
+	for key, record := range p.Logins["claude"] {
+		if obj(record)["type"] != "native" {
+			continue
+		}
+		login, err := store.claudeSession(key)
+		if err != nil {
+			return p, err
+		}
+		if login.valid() {
+			if p.Claude == nil {
+				p.Claude = map[string]claudeSession{}
+			}
+			p.Claude[key] = login
+		}
+	}
+	if err := store.checkAgentSnapshot(); err != nil {
+		return p, err
+	}
 	return normalizeArchive(p)
 }
 
@@ -183,6 +214,68 @@ func (p profileArchive) contents(accounts int) string {
 	return strings.Join(items, ", ")
 }
 
+// Use the local catalog for this machine. A ZIP can select accounts, never
+// commands, download sources or versions.
+func (p profileArchive) requiredTools() []string {
+	need := map[string]bool{}
+	for _, m := range p.sessionAccounts() {
+		name := agents[m.Service]
+		if name == "" {
+			name = serviceTools[m.Service]
+		}
+		if _, ok := toolDependencies[name]; ok {
+			need[name] = true
+		}
+	}
+	for _, repos := range p.Profile.Scopes {
+		if len(repos) > 0 && !need["gh"] {
+			need["git"] = true
+		}
+	}
+	var tools []string
+	for _, name := range managedTools {
+		if need[name] {
+			tools = append(tools, name)
+		}
+	}
+	return tools
+}
+
+func (p profileArchive) loginHint() string {
+	var included, missing int
+	for _, m := range p.sessionAccounts() {
+		if m.Service != "claude" || obj(p.Logins["claude"][m.selector()])["type"] != "native" {
+			continue
+		}
+		if _, ok := p.Claude[m.selector()]; ok {
+			included++
+		} else {
+			missing++
+		}
+	}
+	if missing > 0 {
+		return count(missing, "claude account") + " · sign in again"
+	}
+	if included > 0 {
+		return count(included, "claude subscription") + " included"
+	}
+	return ""
+}
+
+func (p profileArchive) preview() string {
+	lines := []string{p.contents(len(p.sessionAccounts()))}
+	if hint := p.loginHint(); hint != "" {
+		lines = append(lines, hint)
+	}
+	if tools := p.requiredTools(); len(tools) > 0 {
+		for i, tool := range tools {
+			tools[i] = toolLabel(tool)
+		}
+		lines = append(lines, "check and install · "+strings.Join(tools, ", "))
+	}
+	return strings.Join(lines, " · ")
+}
+
 func (p profileArchive) files(accounts []member) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	for name, members := range p.Profile.Profiles {
@@ -200,6 +293,16 @@ func (p profileArchive) files(accounts []member) (map[string][]byte, error) {
 	grouped := map[string][]member{}
 	for _, m := range accounts {
 		grouped[m.Service] = append(grouped[m.Service], m)
+		if login, ok := p.Claude[m.selector()]; m.Service == "claude" && ok {
+			if !login.valid() || obj(p.Logins["claude"][m.selector()])["type"] != "native" {
+				return nil, errFormat
+			}
+			dir := filepath.Join(".secrets", "coding", "claude", m.selector(), "native")
+			files[filepath.Join(dir, ".credentials.json")] = encode(object{"claudeAiOauth": login.OAuth})
+			if login.Identity != nil || login.Onboarded {
+				files[filepath.Join(dir, ".claude.json")] = encode(login.claudeProfile)
+			}
+		}
 		if name := p.LoginNames[m.id()]; name != "" {
 			names[m.id()] = name
 		}
@@ -411,7 +514,7 @@ func (a *app) chooseExport() (string, error) {
 		selected[i] = true
 	}
 	at := 0
-	notice, tone := "", ""
+	notice, tone := "", "2"
 	if len(configs) > 0 {
 		notice, tone = "includes shared agent settings", "2"
 	}
@@ -424,7 +527,17 @@ func (a *app) chooseExport() (string, error) {
 		if hasSSH {
 			keys = "[space] toggle  [a] sessions / memory  [enter] export  [esc] cancel"
 		}
-		key, i, err := a.list(view{title: "export", info: "commander.zip", keys: keys, notice: notice, tone: tone, rows: rows}, at)
+		hint := notice
+		for i, s := range sessions {
+			if selected[i] && len(s.Accounts) > 0 {
+				if hint != "" {
+					hint += " · "
+				}
+				hint += "selected logins are encrypted in the zip"
+				break
+			}
+		}
+		key, i, err := a.list(view{title: "export", info: "commander.zip", keys: keys, notice: hint, tone: tone, rows: rows}, at)
 		if err != nil {
 			return "", err
 		}
@@ -454,7 +567,7 @@ func (a *app) chooseExport() (string, error) {
 			if len(ids) > 0 || memory || len(configs) > 0 || includeSSH {
 				return a.exportArchive(filepath.Join(a.root, "commander.zip"), ids, memory, includeSSH)
 			}
-			notice = "select at least one item"
+			notice, tone = "select at least one item", "33"
 		}
 	}
 }
@@ -479,6 +592,8 @@ func (a *app) exportArchive(name string, ids []string, memory, includeSSH bool) 
 	if err != nil {
 		return "", err
 	}
+	progress := a.progress("export", "profile", "archive")
+	progress.set("profile", "preparing", "")
 	payload, err := a.exportSnapshot(ids, memory)
 	if err != nil {
 		return "", err
@@ -493,10 +608,16 @@ func (a *app) exportArchive(name string, ids []string, memory, includeSSH bool) 
 	if payload.empty() {
 		return "", errors.New("no sessions, memory or agent settings to export")
 	}
+	progress.set("profile", "ready", "")
+	progress.set("archive", "saving", "")
 	if err = writeArchive(path, payload, password, replace); err != nil {
 		return "", err
 	}
+	progress.set("archive", "saved", "")
 	message := "exported " + payload.contents(len(payload.Accounts)) + " to " + clean(path)
+	if hint := payload.loginHint(); hint != "" {
+		message += " · " + hint
+	}
 	if skipped > 0 {
 		message += fmt.Sprintf(" (skipped %d links or special files)", skipped)
 	}
@@ -585,6 +706,7 @@ func (a *app) importArchive(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	a.progress("import", "archive").set("archive", "opening", "")
 	p, err := readArchive(path, password)
 	if err != nil {
 		return "", err
@@ -592,8 +714,7 @@ func (a *app) importArchive(path string) (string, error) {
 	if p.empty() {
 		return "", errEmptyArchive
 	}
-	accounts := len(p.sessionAccounts())
-	summary := p.contents(accounts)
+	summary := p.preview()
 	if p.SSH == nil {
 		a.clearHeading("import")
 		fmt.Fprintf(a.out, "\n  %s\n  %s\n\n", clean(filepath.Base(path)), summary)
@@ -608,7 +729,11 @@ func (a *app) importArchive(path string) (string, error) {
 		if a.hasSSH() {
 			label += " (replace matches)"
 		}
-		v := view{title: "import", info: clean(filepath.Base(path)), keys: "[space] toggle  [y] import  [esc] cancel", rows: []row{{line: uiLine{{summary, ""}}}}}
+		v := view{title: "import", info: clean(filepath.Base(path)), keys: "[space] toggle  [y] import  [esc] cancel"}
+		width, _ := a.dimensions()
+		for _, line := range (uiLine{{summary, ""}}).wrap(max(1, width-4)) {
+			v.rows = append(v.rows, row{line: line})
+		}
 		if p.hasProfile() {
 			v.notice = importWarning
 			v.keys = "[space] toggle  [y] delete and import  [esc] cancel"
@@ -624,8 +749,34 @@ func (a *app) importArchive(path string) (string, error) {
 			}
 		}
 	}
-	if err = a.restoreArchive(p); err != nil {
+	return a.importProfile(p)
+}
+
+// Commit the profile first. A failed download can then be retried without
+// asking for the password or replacing the imported accounts again.
+func (a *app) importProfile(p profileArchive) (string, error) {
+	tools := p.requiredTools()
+	progress := a.progress("import", append([]string{"profile"}, tools...)...)
+	progress.set("profile", "restoring", "")
+	if err := a.restoreArchive(p); err != nil {
 		return "", err
 	}
-	return "imported " + p.contents(accounts), nil
+	progress.set("profile", "restored", "")
+	result := "imported " + p.contents(len(p.sessionAccounts()))
+	if hint := p.loginHint(); hint != "" {
+		result += " · " + hint
+	}
+	if len(tools) == 0 {
+		return result, nil
+	}
+	if err := a.syncTools(progress, tools, true); err != nil {
+		var failed []string
+		for _, s := range progress.items[1:] {
+			if s.failed() || s.active() {
+				failed = append(failed, toolLabel(s.Name))
+			}
+		}
+		return result + " · check " + strings.Join(failed, ", ") + " · retry with commander update", nil
+	}
+	return result + " · " + count(len(tools), "tool") + " ready", nil
 }

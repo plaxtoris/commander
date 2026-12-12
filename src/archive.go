@@ -66,10 +66,11 @@ type profileArchive struct {
 	Logins   map[string]object `json:"logins"`
 	Accounts []member          `json:"accounts,omitempty"`
 	// Keep reading archives created before shared agent settings.
-	Memory        *string       `json:"memory,omitempty"`
-	CodingConfigs codingConfigs `json:"codingConfigs,omitempty"`
-	LoginNames    loginNames    `json:"loginNames,omitempty"`
-	SSH           *sshArchive   `json:"ssh,omitempty"`
+	Memory        *string                  `json:"memory,omitempty"`
+	CodingConfigs codingConfigs            `json:"codingConfigs,omitempty"`
+	LoginNames    loginNames               `json:"loginNames,omitempty"`
+	Claude        map[string]claudeSession `json:"claudeSessions,omitempty"`
+	SSH           *sshArchive              `json:"ssh,omitempty"`
 }
 
 var sessionFile = regexp.MustCompile(`^\.sessions/[a-f0-9]{24}/session\.json$`)

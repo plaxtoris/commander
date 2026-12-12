@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const homeKeys = "[enter] start  [e] edit  [r] rename session  [d] delete  [c] check  [x] export  [i] import  [q] quit"
+const homeKeys = "[enter] start  [e] edit  [r] rename session  [d] delete  [c] check  [t] tools  [x] export  [i] import  [q] quit"
 const editKeys = "[space] toggle  [esc] back"
 
 type menuAction struct{ key, label string }
@@ -91,7 +91,7 @@ func (a *app) menu(showCommanderUpdate bool) error {
 			}
 			rows = append(rows, r)
 		}
-		rows = append(rows, row{pick: true, line: uiLine{{"+ new session", "36"}}, keys: "[enter] create  [c] check  [x] export  [i] import  [q] quit"})
+		rows = append(rows, row{pick: true, line: uiLine{{"+ new session", "36"}}, keys: "[enter] create  [c] check  [t] tools  [x] export  [i] import  [q] quit"})
 		issues := accountIssues(all, states)
 		keys := homeKeys
 		if len(issues) > 0 {
@@ -139,10 +139,15 @@ func (a *app) menu(showCommanderUpdate bool) error {
 			if err == nil && (applied || a.runningReplaced()) {
 				err = a.restartCommander(nil)
 			}
+		case key == "t":
+			err = a.toolsMenu()
 		case key == "i":
 			notice, err = admin.importArchive("")
 			if err == nil {
 				title, check, at = "", true, 0
+				if slices.ContainsFunc(admin.activity(), step.failed) {
+					tone = "33"
+				}
 			}
 		case key == "x":
 			notice, err = admin.chooseExport()

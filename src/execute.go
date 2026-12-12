@@ -319,11 +319,7 @@ func (a *app) execute(tool string, args []string) error {
 			return err
 		}
 		if agentSelfUpdate(tool, args) {
-			if err := a.refreshPackages([]string{tool}); err != nil {
-				return err
-			}
-			fmt.Fprintf(a.out, "%s %s installed\n", tool, packageVersion(a.packageDir(tool)))
-			return nil
+			return a.refreshPackages([]string{tool})
 		}
 		return a.runAgent(m, args)
 	}

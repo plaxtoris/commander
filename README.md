@@ -28,7 +28,7 @@ chmod +x commander && ./commander
     repositories   acme/*
 
   [enter] start  [e] edit  [r] rename session  [d] delete  [c] check
-  [x] export  [i] import  [q] quit
+  [t] tools  [x] export  [i] import  [q] quit
 ```
 
 - **Start.** One agent account opens directly. With several, pick the login
@@ -47,13 +47,17 @@ chmod +x commander && ./commander
   In the account list, highlight a login and press `r` to edit its display name
   across all sessions. The account selector still works with its original value.
   Press enter to save or escape to cancel.
-- **Startup.** Each normal launch checks for a Commander release in the background.
-  Open windows share concurrent checks and check again hourly. A verified download
+- **Startup.** Each normal launch checks Commander and the tools you use in
+  the background. Windows share concurrent checks and check again hourly.
+  Use `commander menu` to skip this check. A verified release
   shows `update ready  [u] restart` below the build time on the home screen.
   Press `u` to restart this window, or let the next normal launch apply the
   update. Downloads continue after the menu closes. Open chats keep running.
-  The build date and time use Berlin time. Installed tools are checked hourly.
-  Use `commander update` to check and apply a release immediately.
+  The build date and time use Berlin time.
+- **Tools.** Press `t` for versions, progress and problems. Press `r` to retry.
+  The progress bar counts completed steps. A failed check can leave a working
+  version in place. Use `commander update` to check and apply a release now.
+  Use `commander setup` to repair incomplete installations.
 - **Accounts.** Commander checks session accounts in the background. Press
   `l` on the home screen to jump to a problem account.
   Its detail lists the sessions using it. Press enter to sign in again for a
@@ -86,17 +90,33 @@ chmod +x commander && ./commander
   Check `restore ~/.ssh` on the confirmation screen
   to add missing files and overwrite matching ones. Other SSH files stay in
   place. An archive containing only SSH restores only that folder.
-  Project files and installed tools stay. Close open sessions before importing
-  profile data.
-  Claude subscriptions require a fresh sign in through Claude Code.
+  Project files stay. Close open sessions before importing profile data.
+  The preview lists the tools needed by the selected accounts. After restoring
+  the profile, Commander installs missing tools and updates those already
+  present. The local catalog supplies the packages for this machine.
+  If a download fails, retry from `t` without importing again.
 - **Portable.** Commander installs the official CLIs on demand in its tools
   directory. Use `commander update` to update Codex, Claude Code and Pi.
   In a session shell, `codex update`, `claude update` and `pi update`
-  update the selected tool through Commander. The hourly check also downloads
-  new versions. Ordinary tools use the new version on their next invocation.
+  update the selected tool through Commander. Agent downloads must report the
+  requested version before activation. Ordinary tools use the new version
+  on their next invocation.
   When an agent update is waiting, the home screen shows its name and version.
   Close all chats using that agent and reopen it to use the download.
   Pi lives in `tools/pi/`.
+
+### Moving logins to a trusted device
+
+Update Commander on both devices first. Export a fresh ZIP after your last
+chat. The encrypted file includes the selected Codex login cache and any
+available Claude Code subscription login in the Commander profile. It also
+carries selected API keys. Use a strong password and protect the ZIP like a
+password. Delete it after you verify the move.
+
+The native clients handle authentication. An older archive may contain only
+the Claude account name. An expired or revoked login, a provider check or
+token rotation on another device can require signing in again. Press `l` for
+account issues. Chat history, project trust and device settings stay local.
 
 Commander supports Linux and WSL on x86_64 and aarch64 (arm64).
 Sessions, Git tasks and local project checks work without Docker. Follow the
