@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -214,8 +215,7 @@ type endpointModel struct {
 	Compat           object `json:"compat,omitempty"`
 	ThinkingLevelMap object `json:"thinkingLevelMap,omitempty"`
 
-	// A loaded llama.cpp model can report its template without waking a model.
-	inspectTemplate bool
+	templateServer string
 }
 
 // llama.cpp reports the active slot in meta.n_ctx. An unloaded router preset
@@ -260,7 +260,7 @@ func (e endpointLogin) models() (map[string]*endpointModel, error) {
 			Context           int      `json:"context_length"`
 			MaxModelLen       int      `json:"max_model_len"`
 			Output            int      `json:"max_output_tokens"`
-			SupportsReasoning bool     `json:"supports_reasoning"`
+			SupportsReasoning *bool    `json:"supports_reasoning"`
 			Params            []string `json:"supported_parameters"`
 			Top               struct {
 				Context int `json:"context_length"`
@@ -280,7 +280,7 @@ func (e endpointLogin) models() (map[string]*endpointModel, error) {
 			continue
 		}
 		m := &endpointModel{ID: row.ID, Name: row.ID, ContextWindow: max(row.Context, 0), MaxTokens: max(row.Output, 0)}
-		m.Reasoning = row.SupportsReasoning || contains(row.Params, "reasoning_effort") || contains(row.Params, "reasoning")
+		m.Reasoning = (row.SupportsReasoning != nil && *row.SupportsReasoning) || contains(row.Params, "reasoning_effort") || contains(row.Params, "reasoning")
 		if row.Top.Context > 0 {
 			m.ContextWindow = row.Top.Context
 		} else if row.MaxModelLen > 0 {
@@ -294,11 +294,16 @@ func (e endpointLogin) models() (map[string]*endpointModel, error) {
 				"maxTokensField": "max_tokens", "supportsStore": false, "supportsDeveloperRole": false,
 				"thinkingFormat": "qwen-chat-template", "thinkingTokenBudgetField": "thinking_budget_tokens",
 			}
-			m.inspectTemplate = row.Status.Value == "loaded" || (row.Status.Value == "" && row.Meta.Context > 0)
+			if row.Status.Value == "loaded" || (row.Status.Value == "" && row.Meta.Context > 0) {
+				m.templateServer = row.Owner
+			}
 			m.ContextWindow = llamaSlotContext(row.Meta.Context, row.Status.Args)
 			m.MaxTokens = tokenLimit(m.MaxTokens, tokenArgument(row.Status.Args, "--n-predict", "--predict", "-n"))
 		} else {
 			m.Compat = object{}
+			if row.Owner == "vllm" && row.SupportsReasoning == nil {
+				m.templateServer = row.Owner
+			}
 			if contains(row.Params, "max_tokens") && !contains(row.Params, "max_completion_tokens") {
 				m.Compat["maxTokensField"] = "max_tokens"
 			}
@@ -325,12 +330,72 @@ func tokenLimit(a, b int) int {
 	return min(a, b)
 }
 
-func (e endpointLogin) applyLlamaTemplates(models map[string]*endpointModel) {
+var thinkingLevels = []string{"high", "low", "medium", "xhigh", "minimal", "max"}
+
+func (m *endpointModel) setThinkingLevels(supported []string) {
+	if len(supported) == 0 {
+		return
+	}
+	m.ThinkingLevelMap = object{"off": "none"}
+	for _, level := range thinkingLevels {
+		if contains(supported, level) {
+			m.ThinkingLevelMap[level] = level
+			m.Reasoning = true
+		} else {
+			m.ThinkingLevelMap[level] = nil
+		}
+	}
+	delete(m.Compat, "thinkingFormat")
+}
+
+// Some templates silently ignore reasoning_effort. Compare the rendered token
+// IDs, since different efforts can have the same token count.
+func (e endpointLogin) vllmLevels(ctx context.Context, base, model string) []string {
+	tokens := func(effort string) []int {
+		body := encode(object{"model": model, "reasoning_effort": effort,
+			"messages": []object{{"role": "user", "content": "."}}, "add_generation_prompt": true})
+		data, err := requestServiceContext(ctx, "POST", base+"/tokenize", e.authorization(), body)
+		var result struct{ Tokens []int }
+		if err != nil || json.Unmarshal(data, &result) != nil {
+			return nil
+		}
+		return result.Tokens
+	}
+	off := tokens("none")
+	if len(off) == 0 {
+		return nil
+	}
+	seen := [][]int{off}
+	var levels []string
+	for _, level := range thinkingLevels {
+		if ctx.Err() != nil {
+			break
+		}
+		ids := tokens(level)
+		if len(ids) == 0 || slices.ContainsFunc(seen, func(prev []int) bool { return slices.Equal(prev, ids) }) {
+			if level == "high" {
+				return nil
+			}
+			continue
+		}
+		levels = append(levels, level)
+		seen = append(seen, ids)
+	}
+	return levels
+}
+
+func (e endpointLogin) applyTemplates(models map[string]*endpointModel) {
 	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
 	defer cancel()
 	base := strings.TrimSuffix(strings.TrimRight(e.URL, "/"), "/v1")
 	for _, model := range models {
-		if !model.inspectTemplate || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if model.templateServer == "vllm" && !model.Reasoning {
+			model.setThinkingLevels(e.vllmLevels(ctx, base, model.ID))
+		}
+		if model.templateServer != "llamacpp" {
 			continue
 		}
 		data, err := requestServiceContext(ctx, "GET", base+"/props?autoload=false&model="+url.QueryEscape(model.ID), e.authorization(), nil)
@@ -344,17 +409,7 @@ func (e endpointLogin) applyLlamaTemplates(models map[string]*endpointModel) {
 			continue
 		}
 		if len(props.Caps.Levels) > 0 {
-			levels := object{"off": "none"}
-			for _, level := range []string{"minimal", "low", "medium", "high", "xhigh", "max"} {
-				if contains(props.Caps.Levels, level) {
-					levels[level] = level
-					model.Reasoning = true
-				} else {
-					levels[level] = nil
-				}
-			}
-			model.ThinkingLevelMap = levels
-			delete(model.Compat, "thinkingFormat")
+			model.setThinkingLevels(props.Caps.Levels)
 		} else if strings.Contains(props.Template, "enable_thinking") {
 			model.Reasoning = true
 		}

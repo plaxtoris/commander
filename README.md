@@ -170,8 +170,11 @@ output limit is known. If Pi's context reserve leaves just one token despite
 available space, Commander requests up to half the estimated remaining space.
 The request stays within the model's output limit and any cap you configured.
 
-Use `/thinking` to select the effort on a model that advertises reasoning.
-Commander also checks the templates of loaded llama.cpp models. On supported
+Use `/thinking` to select the effort. Commander reads the model catalog and
+checks the templates of loaded llama.cpp models. If a vLLM model omits its
+reasoning capabilities, Commander sends a single period to `/tokenize` at
+different effort levels. Pi offers levels that produce distinct token sequences.
+These checks use no chat history and generate no answers. On supported
 templates the thinking budget shares the output allowance with the answer.
 If the server ends a reply at its length limit, Pi shows the requested limit
 and any reported output count. Tool output previews have their own size limits.

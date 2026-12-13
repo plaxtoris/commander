@@ -577,7 +577,7 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 			return nil, err
 		}
 		endpoint.applyModelInfo(catalog)
-		endpoint.applyLlamaTemplates(catalog)
+		endpoint.applyTemplates(catalog)
 		var overrides map[string]map[string]struct {
 			ContextWindow, MaxTokens int
 			Reasoning                *bool

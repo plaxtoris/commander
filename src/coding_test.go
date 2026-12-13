@@ -682,8 +682,27 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 				{"id":"z-active","owned_by":"llamacpp","context_length":262144,"meta":{"n_ctx":8192},"status":{"args":["--ctx-size","16384","--n-predict","1024"]}},
 				{"id":"z-effort","owned_by":"llamacpp","status":{"value":"loaded"}},
 				{"id":"z-openrouter","supported_parameters":["reasoning","max_tokens"],"context_length":200000,"top_provider":{"context_length":131072,"max_completion_tokens":32768}},
-				{"id":"z-proxy"}, {"id":"z-vllm","max_model_len":4096,"max_output_tokens":8192},
+				{"id":"z-proxy"}, {"id":"z-vllm","owned_by":"vllm","max_model_len":4096,"max_output_tokens":8192},
 				{"id":"z-preferred"}]}`)
+		case "/tokenize":
+			var body struct {
+				Model    string
+				Effort   string `json:"reasoning_effort"`
+				Messages []struct{ Role, Content string }
+			}
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "z-vllm" ||
+				len(body.Messages) != 1 || body.Messages[0].Role != "user" || body.Messages[0].Content != "." {
+				t.Error("unexpected tokenizer request")
+				http.Error(w, "bad request", 400)
+				return
+			}
+			// Medium aliases high. Low and high have equal lengths but different IDs.
+			id, ok := map[string]int{"none": 1, "low": 2, "high": 3, "medium": 3, "xhigh": 4}[body.Effort]
+			if !ok {
+				http.Error(w, "unsupported effort", 400)
+				return
+			}
+			fmt.Fprintf(w, `{"tokens":[0,%d,9]}`, id)
 		case "/props":
 			if r.URL.Query().Get("autoload") != "false" {
 				t.Error("template inspection can load a model")
@@ -739,7 +758,8 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 		{ID: "z-openrouter", Name: "z-openrouter", Reasoning: true, ContextWindow: 131072, MaxTokens: 32768, Compat: object{"maxTokensField": "max_tokens", "thinkingFormat": "openrouter"}},
 		{ID: "z-preferred", Name: "z-preferred", ContextWindow: 32768, Compat: llamaCompat},
 		{ID: "z-proxy", Name: "z-proxy", Reasoning: true, ContextWindow: 64000, MaxTokens: 8000},
-		{ID: "z-vllm", Name: "z-vllm", ContextWindow: 4096, MaxTokens: 4096},
+		{ID: "z-vllm", Name: "z-vllm", ContextWindow: 4096, MaxTokens: 4096, Reasoning: true,
+			ThinkingLevelMap: object{"off": "none", "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": "xhigh", "max": nil}},
 	}
 	if got := registry.Providers["openai-compatible"].Models; !reflect.DeepEqual(got, wantModels) {
 		t.Fatalf("discovered models = %+v, want %+v", got, wantModels)
@@ -790,6 +810,46 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 		}
 	}
 
+}
+
+func TestVLLMRequiresDistinctTokenSequences(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"ignored","owned_by":"vllm"},{"id":"missing","owned_by":"vllm"},
+				{"id":"invalid","owned_by":"vllm"},{"id":"disabled","owned_by":"vllm","supports_reasoning":false},
+				{"id":"advertised","owned_by":"vllm","supports_reasoning":true},{"id":"other","max_model_len":4096}]}`)
+		case "/api/tokenize":
+			var body struct{ Model string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			switch body.Model {
+			case "ignored":
+				fmt.Fprint(w, `{"tokens":[1,2]}`)
+			case "missing":
+				http.NotFound(w, r)
+			case "invalid":
+				fmt.Fprint(w, `{"tokens":"invalid"}`)
+			default:
+				t.Errorf("unnecessary probe for %q", body.Model)
+			}
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	e := endpointLogin{URL: server.URL + "/api/v1/"}
+	models, err := e.models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.applyTemplates(models)
+	for id, model := range models {
+		if model.ThinkingLevelMap != nil || model.Reasoning != (id == "advertised") {
+			t.Errorf("unexpected reasoning for %s: %+v", id, model)
+		}
+	}
 }
 
 func TestLlamaSlotContext(t *testing.T) {
