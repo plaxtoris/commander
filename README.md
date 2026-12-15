@@ -32,8 +32,9 @@ chmod +x commander && ./commander
 ```
 
 - **Start.** One agent account opens directly. With several, pick the login
-  you want. An OpenAI compatible endpoint opens in Pi. Model, effort and
-  keyboard shortcuts belong to the native agent. Exiting returns to Commander.
+  you want. An OpenAI compatible endpoint opens in Pi. Choose a model and
+  reasoning effort in the agent. Commander remembers your choice for that
+  login across sessions and restarts. Exiting returns to Commander.
   Each agent gets a private home that still shows your `~/.ssh` folder.
 - **New session.** Name it, highlight an agent account and press enter to start.
   Use space to select several agents. Open `accounts & repos` for GitHub
@@ -137,14 +138,22 @@ check that runs in Docker must mount or build from its current working directory
 
 ## Shared agent settings
 
+Use `/model` in Codex or Claude Code and press enter to save your choice.
+Claude Code also supports `/effort` and remembers effort separately for each
+model. In Pi use `/model` and `/thinking`. New chats use the saved choice for
+the selected Codex login, Claude login or Pi endpoint, even if the previous
+chat is still open. Choices marked for this chat only stay temporary.
+Personal choices stay on this installation. Shared defaults travel in exports.
+
 Use `commander config codex config.toml`, `commander config claude settings.json`
-or `commander config pi settings.json` to set defaults for all sessions. Omit
+or `commander config pi settings.json` to set defaults for all sessions.
+Saved model and effort choices take precedence over these defaults. Omit
 the file to print the saved settings. Use `-` to read from standard input. An
 empty file clears the saved settings for that agent.
 
 Commander stores these preferences in `.secrets/coding-config.json` in its
 installation directory. New launches load the shared settings. When an agent
-exits, Commander saves changes it made to its native settings for future
+exits, Commander saves changes to its other native settings for future
 launches. If another session or the config command has already changed that
 agent's shared settings, Commander keeps the newer version and reports a
 conflict. Logins are selected from the current session. Claude loads its
@@ -156,10 +165,10 @@ Claude keeps inactive conversations for 36,500 days by default. Set
 `cleanupPeriodDays` in its shared settings to choose a shorter retention period.
 Chat history is local to this installation. Import permanently deletes it.
 
-Pi remembers the last model and thinking level you chose in each Commander
-session, separately for each endpoint. Changes take effect immediately for the
-next chat. For a new session or an unavailable model, Commander uses the
-shared `defaultModel` if available, then the first model from the endpoint.
+On the first launch after upgrading, Pi starts with the current session's
+previous choice for that endpoint. If there is no saved model or it is
+unavailable, Commander uses the shared `defaultModel` if available, then
+the first model from the endpoint.
 Commander reads context and output limits from the endpoint's model catalog and
 optional LiteLLM model information. For llama.cpp it uses the configured serving
 window even when a model is unloaded. In Pi the footer shows the context window

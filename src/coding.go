@@ -285,40 +285,11 @@ func (a *app) runAgent(m member, args []string) error {
 	}
 	agent := agents[m.Service]
 	config := configs[agent]
-	profile := home
-	if agent == "codex" {
-		dir, err := a.openCodexProfile(m, config)
-		if err != nil {
-			return err
-		}
-		defer dir.Close()
-		profile = dir.Name()
-	}
-	cmd, err := a.codingCommand(m, cwd, home, profile, args, config)
+	cmd, err := a.codingCommand(m, cwd, home, args, config)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(home, "settings.json")
-	switch agent {
-	case "codex":
-		path = filepath.Join(profile, "config.toml")
-	case "claude":
-		for _, env := range cmd.Env {
-			if dir, ok := strings.CutPrefix(env, "CLAUDE_CONFIG_DIR="); ok {
-				path = filepath.Join(dir, "settings.json")
-				break
-			}
-		}
-	}
-	before, err := a.readNativeSettings(path)
-	if err != nil {
-		return err
-	}
-	if agent == "codex" {
-		// An overlapping chat may still have an older settings file open.
-		// Compare against the settings this process actually started with.
-		config = before
-	}
+	defer cmd.close()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = a.in, a.out, a.errOut
 	// Both processes share the foreground terminal. Let the native agent
 	// handle ctrl+c and return to Commander when it exits.
@@ -334,7 +305,7 @@ func (a *app) runAgent(m member, args []string) error {
 		return err
 	}
 	err = cmd.Wait()
-	saveErr := a.collectAgentConfig(agent, path, before, config)
+	saveErr := a.collectAgentConfig(agent, cmd, config)
 	var exit *exec.ExitError
 	if len(args) == 0 && a.terminal() && errors.As(err, &exit) {
 		if exit.ExitCode() == 130 || exit.Sys().(syscall.WaitStatus).Signal() == syscall.SIGINT {
@@ -366,23 +337,35 @@ func (a *app) readNativeSettings(path string) (string, error) {
 	return readAgentConfig(file)
 }
 
-func (a *app) collectAgentConfig(agent, path, before, shared string) error {
-	after, err := a.readNativeSettings(path)
-	if err != nil || after == before {
-		return err
-	}
-	if agent == "claude" {
-		after, err = applyClaudeSettings(shared, before, after)
-		if err != nil {
+func (a *app) collectAgentConfig(agent string, cmd *agentLaunch, shared string) error {
+	if cmd.codex != nil {
+		if err := a.syncCodexSettings(cmd.codex, nil); err != nil {
 			return err
 		}
+	}
+	after, err := a.readNativeSettings(cmd.settings)
+	if err != nil || after == cmd.before {
+		return err
+	}
+	if agent == "codex" {
+		after, err = sharedCodexSettings(shared, cmd.before, after)
+	} else {
+		after, err = applyAgentSettings(agent, shared, cmd.before, after)
+	}
+	if err != nil || after == shared {
+		return err
 	}
 	return a.saveAgentConfig(agent, after, &shared)
 }
 
-// Claude writes user settings in its account profile. Carry over only the
-// preferences it changed during the run.
-func applyClaudeSettings(shared, before, after string) (string, error) {
+// Model choices belong to the login. Only other settings changed by the
+// agent should become defaults for everyone.
+var modelSettings = map[string][]string{
+	"claude": {"model", "effortLevel", "modelSettings"},
+	"pi":     {"defaultProvider", "defaultModel", "defaultThinkingLevel", "modelThinkingLevels"},
+}
+
+func applyAgentSettings(agent, shared, before, after string) (string, error) {
 	settings, err := agentSettings(shared)
 	if err != nil {
 		return "", err
@@ -394,6 +377,10 @@ func applyClaudeSettings(shared, before, after string) (string, error) {
 	current, err := agentSettings(after)
 	if err != nil {
 		return "", err
+	}
+	for _, key := range modelSettings[agent] {
+		delete(old, key)
+		delete(current, key)
 	}
 	changed := false
 	for key, value := range current {
@@ -425,61 +412,39 @@ func linkSSH(home, accountHome string) error {
 	return os.Symlink(dir, filepath.Join(home, ".ssh"))
 }
 
-// Codex indexes conversations by their absolute rollout paths. Keep its native
-// profile at a stable path while each process gets its own temporary shell home.
-func (a *app) openCodexProfile(m member, config string) (*os.File, error) {
-	dir, err := a.sessionPath(a.session.ID)
-	if err != nil {
-		return nil, err
-	}
-	if !codingLabel.MatchString(m.selector()) {
-		return nil, errFormat
-	}
-	dir = filepath.Join(dir, "codex", m.selector())
-	if err = noSymlinks(a.root, dir); err != nil {
-		return nil, err
-	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	profile, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	// Only the first process refreshes the shared settings. Another launch
-	// must not overwrite preferences being edited in an open chat.
-	fd := int(profile.Fd())
-	err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
-	if err == nil {
-		path := filepath.Join(dir, "config.toml")
-		if config == "" {
-			err = os.Remove(path)
-			if os.IsNotExist(err) {
-				err = nil
-			}
-		} else {
-			err = atomicWrite(path, []byte(config), 0600)
-		}
-	} else if errors.Is(err, syscall.EWOULDBLOCK) {
-		err = nil
-	}
-	if err == nil {
-		err = syscall.Flock(fd, syscall.LOCK_SH)
-	}
-	if err != nil {
-		profile.Close()
-		return nil, err
-	}
-	return profile, nil
+// Keep the settings snapshot used to start the agent for the comparison at exit.
+type agentLaunch struct {
+	*exec.Cmd
+	settings, before string
+	codex            *codexProfile
 }
 
-func (a *app) codingCommand(m member, cwd, home, profile string, extra []string, config string) (*exec.Cmd, error) {
+func (l *agentLaunch) close() {
+	if l.codex != nil {
+		l.codex.Close()
+	}
+}
+
+func (a *app) codingCommand(m member, cwd, home string, extra []string, config string) (result *agentLaunch, err error) {
+	launch := &agentLaunch{}
+	profile := home
 	context := a.codingContext(cwd)
 	var args []string
 	var env []string
 	switch m.Service {
 	case "codex":
-		if err := a.linkCodexLogin(m, profile); err != nil {
+		launch.codex, err = a.openCodexProfile(m, config)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if result == nil {
+				launch.close()
+			}
+		}()
+		profile, launch.settings = launch.codex.home, launch.codex.settings
+		launch.before, err = a.readNativeSettings(launch.settings)
+		if err != nil {
 			return nil, err
 		}
 		if err := atomicWrite(filepath.Join(profile, "AGENTS.md"), []byte(context+"\n"), 0600); err != nil {
@@ -504,6 +469,22 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 		settings, err := agentSettings(config)
 		if err != nil {
 			return nil, err
+		}
+		// Claude writes the saved model and per model effort to its user
+		// file, even when only project and local settings are enabled.
+		launch.settings = filepath.Join(profile, "settings.json")
+		launch.before, err = a.readNativeSettings(launch.settings)
+		if err != nil {
+			return nil, err
+		}
+		user, err := agentSettings(launch.before)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range modelSettings["claude"] {
+			if value, ok := user[key]; ok {
+				settings[key] = value
+			}
 		}
 		if _, set := settings["cleanupPeriodDays"]; !set {
 			settings["cleanupPeriodDays"] = json.RawMessage("36500")
@@ -545,23 +526,28 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 		if json.Unmarshal(settings["defaultModel"], &preferred) == nil && contains(ids, preferred) {
 			model = preferred
 		}
-		sessionDir, err := a.sessionPath(a.session.ID)
-		if err != nil {
-			return nil, err
-		}
-		selectionPath := filepath.Join(sessionDir, "pi", m.selector()+".json")
+		selectionPath := filepath.Join(dir, "selection.json")
 		raw, err := a.readNativeSettings(selectionPath)
 		if err != nil {
 			return nil, err
+		}
+		if raw == "" {
+			// Start with the choice from older versions until Pi saves
+			// its first selection for this endpoint.
+			sessionDir, err := a.sessionPath(a.session.ID)
+			if err != nil {
+				return nil, err
+			}
+			raw, err = a.readNativeSettings(filepath.Join(sessionDir, "pi", m.selector()+".json"))
+			if err != nil {
+				return nil, err
+			}
 		}
 		var last struct{ Model, Thinking string }
 		var thinking string
 		if json.Unmarshal([]byte(raw), &last) == nil && contains(ids, last.Model) {
 			model = last.Model
 			thinking = last.Thinking
-		}
-		if err = os.MkdirAll(filepath.Dir(selectionPath), 0700); err != nil {
-			return nil, err
 		}
 		extension := filepath.Join(home, "extensions", "commander-selection.js")
 		if err = os.MkdirAll(filepath.Dir(extension), 0700); err != nil {
@@ -573,7 +559,9 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 		if err = installPiTokenSpeed(home, settings); err != nil {
 			return nil, err
 		}
-		if err = atomicWrite(filepath.Join(home, "settings.json"), encode(settings), 0600); err != nil {
+		launch.settings = filepath.Join(home, "settings.json")
+		launch.before = string(encode(settings))
+		if err = atomicWrite(launch.settings, []byte(launch.before), 0600); err != nil {
 			return nil, err
 		}
 		endpoint.applyModelInfo(catalog)
@@ -626,12 +614,16 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 			endpoint.Key = "local"
 		}
 		env = append(env, "COMMANDER_ENDPOINT_KEY="+endpoint.Key, "COMMANDER_PI_SELECTION="+selectionPath)
-		args = []string{"--approve", "--no-session", "--provider", provider, "--model", model, "--models", provider + "/*", "--append-system-prompt", context}
+		args = []string{"--approve", "--no-session", "--provider", provider, "--models", provider + "/*", "--append-system-prompt", context}
 		requestedModel, requestedThinking := argument(extra, "--model"), argument(extra, "--thinking")
+		if requestedModel == "" {
+			args = append(args, "--model", model)
+		}
 		if requestedModel != "" || requestedThinking != "" {
 			env = append(env, "COMMANDER_PI_EXPLICIT_SELECTION=1")
 		}
-		if requestedThinking == "" && (requestedModel == "" || requestedModel == model || requestedModel == provider+"/"+model) && thinking != "" && printable(thinking, 32) {
+		sameModel := requestedModel == "" || requestedModel == model || requestedModel == provider+"/"+model
+		if requestedThinking == "" && sameModel && (thinking == "off" || contains(thinkingLevels, thinking)) {
 			args = append(args, "--thinking", thinking)
 		}
 	default:
@@ -646,7 +638,8 @@ func (a *app) codingCommand(m member, cwd, home, profile string, extra []string,
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_PROJECT_DIR_NAME="+a.session.ID)
 	}
 	cmd.Dir = cwd
-	return cmd, nil
+	launch.Cmd = cmd
+	return launch, nil
 }
 
 // Seed Pi's native package directory so startup and reload work offline.

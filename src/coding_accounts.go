@@ -777,15 +777,22 @@ func (a *app) linkCodexLogin(m member, home string) error {
 				return errors.New("codex login missing; reconnect it in edit")
 			}
 		}
-		link := filepath.Join(home, name)
-		relative, err := filepath.Rel(home, target)
-		if err != nil {
+		if err = linkCodexFile(home, target); err != nil {
 			return err
 		}
-		if err = os.Symlink(relative, link); err != nil {
-			if existing, readErr := os.Readlink(link); !os.IsExist(err) || readErr != nil || existing != relative {
-				return err
-			}
+	}
+	return nil
+}
+
+func linkCodexFile(home, target string) error {
+	link := filepath.Join(home, filepath.Base(target))
+	relative, err := filepath.Rel(home, target)
+	if err != nil {
+		return err
+	}
+	if err = os.Symlink(relative, link); err != nil {
+		if existing, readErr := os.Readlink(link); !os.IsExist(err) || readErr != nil || existing != relative {
+			return err
 		}
 	}
 	return nil

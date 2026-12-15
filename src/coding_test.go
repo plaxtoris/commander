@@ -70,26 +70,20 @@ func TestSharedAgentConfig(t *testing.T) {
 		writers.Go(func() {
 			scoped := *a
 			scoped.session = &s
-			dir, err := scoped.openCodexProfile(codex, configs["codex"])
+			cmd, err := scoped.codingCommand(codex, home, home, nil, configs["codex"])
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			defer dir.Close()
-			profile := dir.Name()
-			cmd, err := scoped.codingCommand(codex, home, home, profile, nil, configs["codex"])
-			if err != nil {
-				t.Error(err)
-				return
-			}
+			defer cmd.close()
 			if !contains(cmd.Args, "check_for_update_on_startup=false") {
 				t.Error("codex startup update check is enabled")
 			}
-			data, err := os.ReadFile(filepath.Join(profile, "config.toml"))
+			data, err := os.ReadFile(filepath.Join(cmd.codex.home, "config.toml"))
 			if err != nil || string(data) != configs["codex"] || !contains(cmd.Env, "COMMANDER_SESSION="+s.ID) {
 				t.Errorf("incorrect codex settings or scope: %v", err)
 			}
-			cmd, err = scoped.codingCommand(claude, home, home, home, nil, configs["claude"])
+			cmd, err = scoped.codingCommand(claude, home, home, nil, configs["claude"])
 			if err != nil {
 				t.Error(err)
 				return
@@ -160,35 +154,48 @@ func TestSharedAgentConfig(t *testing.T) {
 func TestNativeSettingsFollowAgentAcrossSessions(t *testing.T) {
 	a := testApp(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"data":[{"id":"fixture"}]}`)
+		fmt.Fprint(w, `{"data":[{"id":"base"},{"id":"fixture","supports_reasoning":true}]}`)
 	}))
 	defer server.Close()
 	executableFixture(t, filepath.Join(a.packageDir("node"), "bin/node"), `exec /bin/sh "$@"`)
 	mustWrite(t, filepath.Join(a.packageDir("node"), ".commander-version"), []byte(a.catalog.Archives["node"].SHA256))
 
+	theme := strings.TrimSpace(string(encode(object{"theme": "dark"})))
 	for _, tc := range []struct {
-		service, agent, path, settings string
+		service, agent, shared, script string
 	}{
-		{"codex", "codex", "$CODEX_HOME/config.toml", `model = "fixture"`},
-		{"claude", "claude", "$CLAUDE_CONFIG_DIR/settings.json", strings.TrimSpace(string(encode(object{"model": "fixture"})))},
-		{"litellm", "pi", "$PI_CODING_AGENT_DIR/settings.json", strings.TrimSpace(string(encode(object{"defaultModel": "fixture", "packages": []string{"npm:pi-token-speed"}})))},
+		{"codex", "codex", `theme = "dark"`, `
+path="$CODEX_HOME/config.toml"
+if [ "$action" = edit ]; then
+	printf '%s\n' 'model = "fixture"' 'model_reasoning_effort = "high"' 'theme = "dark"' > "$path.new"
+	mv "$path.new" "$path"
+	exit 0
+fi
+grep -q 'theme = "dark"' "$path"
+if grep -q 'model = "fixture"' "$path" && grep -q 'model_reasoning_effort = "high"' "$path"; then chosen=yes; fi`},
+		{"claude", "claude", theme, `
+if [ "$action" = edit ]; then
+	echo '{"model":"fixture","modelSettings":{"fixture":{"effortLevel":"high"}},"theme":"dark"}' > "$CLAUDE_CONFIG_DIR/settings.json"
+	exit 0
+fi
+echo "$*" | grep -q '"theme": "dark"'
+if echo "$*" | grep -q '"model": "fixture"' && echo "$*" | grep -q '"effortLevel": "high"'; then chosen=yes; fi`},
+		{"litellm", "pi", theme, `
+if [ "$action" = edit ]; then
+	echo '{"model":"fixture","thinking":"high"}' > "$COMMANDER_PI_SELECTION"
+	echo '{"defaultModel":"fixture","defaultThinkingLevel":"high","theme":"dark"}' > "$PI_CODING_AGENT_DIR/settings.json"
+	exit 0
+fi
+grep -q '"theme": "dark"' "$PI_CODING_AGENT_DIR/settings.json"
+case " $* " in *" --model fixture --thinking high "*) chosen=yes;; esac`},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
-			verify := fmt.Sprintf(`test "$(cat "%s")" = '%s'`, tc.path, tc.settings)
-			if tc.agent == "claude" {
-				verify = `test ! -e "$CLAUDE_CONFIG_DIR/settings.json"
-	for arg in "$@"; do
-		case "$arg" in *'"model": "fixture"'*) exit 0;; esac
-	done
-	exit 1`
-			}
-			script := fmt.Sprintf(`set -eu
-if [ "$PWD" = "$COMMANDER_HOME/workspaces/%s-first" ]; then
-	printf '%%s\n' '%s' > "%s.new"
-	/bin/mv "%s.new" "%s"
-else
-	%s
-fi`, tc.agent, tc.settings, tc.path, tc.path, tc.path, verify)
+			script := `set -eu
+action=""
+for arg in "$@"; do action="$arg"; done
+chosen=no
+` + tc.script + `
+test "$chosen" = "$action"`
 			executableFixture(t, filepath.Join(a.packageDir(tc.agent), packageEntries[tc.agent]), script)
 			if tc.agent == "pi" {
 				executableFixture(t, filepath.Join(a.packageDir("pi"), "pi"), "exit 0")
@@ -209,16 +216,31 @@ fi`, tc.agent, tc.settings, tc.path, tc.path, tc.path, verify)
 				case "pi":
 					mustWrite(t, filepath.Join(dir, "endpoint.json"), encode(endpointLogin{URL: server.URL, Key: "fixture"}))
 				}
-				scoped := *a
-				s := addSession(t, a, tc.agent+"-"+name, m)
-				scoped.session = &s
-				if err := scoped.runAgent(m, nil); err != nil {
-					t.Fatalf("%s session: %v", name, err)
+				addSession(t, a, tc.agent+"-"+name, m)
+				if name == "first" {
+					addSession(t, a, tc.agent+"-other", m)
+				}
+			}
+			for _, run := range []struct{ session, action string }{
+				{"first", "edit"}, {"second", "no"}, {"first", "yes"}, {"other", "yes"},
+			} {
+				restarted, err := newApp(a.root, a.in, a.out, a.errOut)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restarted.accountHome = a.accountHome
+				s, err := restarted.findSession(tc.agent + "-" + run.session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restarted.session = &s
+				if err := restarted.runAgent(s.Accounts[0], []string{run.action}); err != nil {
+					t.Fatalf("%s session (%s): %v", run.session, run.action, err)
 				}
 			}
 			configs, err := newStorage(a.root).codingConfigs()
-			if err != nil || strings.TrimSpace(configs[tc.agent]) != tc.settings {
-				t.Fatalf("settings = %q: %v", configs[tc.agent], err)
+			if err != nil || strings.TrimSpace(configs[tc.agent]) != tc.shared {
+				t.Fatalf("shared settings = %q, want %q: %v", configs[tc.agent], tc.shared, err)
 			}
 		})
 	}
@@ -251,8 +273,9 @@ func TestAgentHomeSharesAccountSSH(t *testing.T) {
 func TestConcurrentCodexProfiles(t *testing.T) {
 	a := testApp(t)
 	m := member{Service: "codex", Account: "work", Key: jsonKey("work")}
+	mustWrite(t, filepath.Join(a.root, ".secrets/coding/codex/work/auth.json"), []byte("fixture"))
 	useSession(t, a, "first", m)
-	open := func(config string) *os.File {
+	open := func(config string) *codexProfile {
 		t.Helper()
 		dir, err := a.openCodexProfile(m, config)
 		if err != nil {
@@ -261,43 +284,130 @@ func TestConcurrentCodexProfiles(t *testing.T) {
 		return dir
 	}
 	first := open("model = 'first'")
-	path := filepath.Join(first.Name(), "config.toml")
-	edit := "model = 'edited'"
-	mustWrite(t, path, []byte(edit))
+	edit := "model = 'edited'\nmodel_reasoning_effort = 'high'\n"
+	mustWrite(t, first.settings, []byte(edit+"theme = 'old'\n"))
 	overlap := open("model = 'shared'")
-	if got, err := os.ReadFile(path); err != nil || string(got) != edit || first.Name() != overlap.Name() {
+	if got, err := os.ReadFile(filepath.Join(overlap.home, "config.toml")); err != nil || string(got) != edit+"theme = 'old'\n" || first.home != overlap.home {
 		t.Fatal("overlapping launches must share history and preserve live edits", err)
-	}
-	first.Close()
-	overlap.Close()
-	reopened := open("")
-	defer reopened.Close()
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("closed profile retained cleared shared settings", err)
 	}
 	useSession(t, a, "second", m)
 	other := open("")
-	defer other.Close()
-	if other.Name() == reopened.Name() {
-		t.Fatal("different sessions shared a Codex profile")
+	if other.home == first.home || other.settings != first.settings {
+		t.Fatal("different sessions must share settings but keep separate history")
+	}
+	if got, err := os.ReadFile(filepath.Join(other.home, "config.toml")); err != nil || string(got) != edit+"theme = 'old'\n" {
+		t.Fatal("new session missed live settings", err)
+	}
+	first.Close()
+	overlap.Close()
+	other.Close()
+	// No settings collection ran before this restart.
+	reopened := open("model = 'shared'\ntheme = 'new'\n")
+	defer reopened.Close()
+	if got, err := os.ReadFile(reopened.settings); err != nil || string(got) != edit+"theme = 'new'\n" {
+		t.Fatalf("lost choices or failed to refresh other settings: %q, %v", got, err)
 	}
 }
 
 func TestNativeSettingsKeepNewerSharedConfig(t *testing.T) {
 	a := testApp(t)
-	old := "model = 'old'\n"
-	newer := "model = 'newer'\n"
+	old := "theme = 'old'\n"
+	newer := "theme = 'newer'\n"
 	if err := writeAgentConfig(t, a, "codex", newer); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(a.root, "config.toml")
-	mustWrite(t, path, []byte("model = 'stale edit'\n"))
-	if err := a.collectAgentConfig("codex", path, old, old); err == nil {
+	mustWrite(t, path, []byte("theme = 'stale edit'\n"))
+	if err := a.collectAgentConfig("codex", &agentLaunch{settings: path, before: old}, old); err == nil {
 		t.Fatal("accepted a stale settings update")
 	}
 	configs, err := newStorage(a.root).codingConfigs()
 	if err != nil || configs["codex"] != newer {
 		t.Fatalf("settings = %q: %v", configs["codex"], err)
+	}
+}
+
+func TestCodexSelectionMigration(t *testing.T) {
+	a := testApp(t)
+	m := member{Service: "codex", Account: "work", Key: jsonKey("work")}
+	mustWrite(t, filepath.Join(a.root, ".secrets/coding/codex/work/auth.json"), []byte("fixture"))
+	useSession(t, a, "work", m)
+	path := filepath.Join(a.root, ".sessions", a.session.ID, "codex/work/config.toml")
+	choice := "\"model\" = 'personal'\nmodel_reasoning_effort = \"high\"\n"
+	mustWrite(t, path, []byte(choice+"theme = 'old'\n"))
+	defaults := "model = 'shared'\nmodel_reasoning_effort = 'low'\n"
+	rest := "# preferences\ntheme = 'new'\n[profiles.work]\nmodel = 'nested'\n"
+	profile, err := a.openCodexProfile(m, defaults+rest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer profile.Close()
+	if got, err := os.ReadFile(path); err != nil || string(got) != choice+rest {
+		t.Fatalf("migrated config = %q: %v", got, err)
+	}
+	updated := strings.Replace(rest, "'new'", "'changed'", 1)
+	got, err := sharedCodexSettings(defaults+rest, choice+rest, "model = 'other'\n"+updated)
+	if err != nil || got != defaults+updated {
+		t.Fatalf("shared config = %q: %v", got, err)
+	}
+	if got, err := sharedCodexSettings(defaults+rest, choice+rest, "model = 'other'\n"+rest); err != nil || got != defaults+rest {
+		t.Fatalf("a model change modified shared settings: %q, %v", got, err)
+	}
+
+	// A stale session must not overwrite the latest choice on first use.
+	useSession(t, a, "other", m)
+	other := filepath.Join(a.root, ".sessions", a.session.ID, "codex/work/config.toml")
+	mustWrite(t, other, []byte("model = 'stale'\n"))
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(other, past, past); err != nil {
+		t.Fatal(err)
+	}
+	second, err := a.openCodexProfile(m, defaults+rest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if got, err := os.ReadFile(other); err != nil || string(got) != choice+rest {
+		t.Fatalf("old session replaced current choice: %q, %v", got, err)
+	}
+	if err := atomicWrite(other, []byte("model = ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.syncCodexSettings(second, nil); err == nil {
+		t.Fatal("accepted a damaged replacement")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != choice+rest {
+		t.Fatalf("damaged replacement changed the login: %q, %v", got, err)
+	}
+}
+
+func TestCodexSettingsRejectUnexpectedLinks(t *testing.T) {
+	for _, where := range []string{"account", "session"} {
+		t.Run(where, func(t *testing.T) {
+			a := testApp(t)
+			m := member{Service: "codex", Account: "work", Key: jsonKey("work")}
+			useSession(t, a, "work", m)
+			dir := filepath.Join(a.root, ".secrets/coding/codex/work")
+			mustWrite(t, filepath.Join(dir, "auth.json"), []byte("fixture"))
+			if where == "session" {
+				dir = filepath.Join(a.root, ".sessions", a.session.ID, "codex/work")
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outside := filepath.Join(t.TempDir(), "other")
+			mustWrite(t, outside, []byte("model = 'outside'"))
+			if err := os.Symlink(outside, filepath.Join(dir, "config.toml")); err != nil {
+				t.Fatal(err)
+			}
+			if profile, err := a.openCodexProfile(m, "model = 'test'"); err == nil {
+				profile.Close()
+				t.Fatal("accepted a foreign settings link")
+			}
+			if data, err := os.ReadFile(outside); err != nil || string(data) != "model = 'outside'" {
+				t.Fatal("modified an unrelated file", err)
+			}
+		})
 	}
 }
 
@@ -423,7 +533,7 @@ func TestClaudeSubscriptionStaysInNativeClient(t *testing.T) {
 	bin := filepath.Join(a.packageDir("claude"), packageEntries["claude"])
 	executableFixture(t, bin, "exit 0")
 	temp := t.TempDir()
-	cmd, err := a.codingCommand(m, temp, temp, temp, nil, "")
+	cmd, err := a.codingCommand(m, temp, temp, nil, "")
 	if err != nil || cmd.Path != bin || !contains(cmd.Env, "CLAUDE_CONFIG_DIR="+filepath.Join(dir, "native")) || os.Geteuid() == 0 && argument(cmd.Args, "--permission-mode") != "auto" || os.Geteuid() != 0 && !contains(cmd.Args, "--dangerously-skip-permissions") {
 		t.Fatal("subscription must launch its own native client", err)
 	}
@@ -433,8 +543,18 @@ func TestClaudeSubscriptionStaysInNativeClient(t *testing.T) {
 	if err := json.Unmarshal([]byte(argument(cmd.Args, "--settings")), &settings); err != nil || settings.CleanupPeriodDays != 36500 {
 		t.Fatal("unexpected default transcript retention", settings, err)
 	}
+	mustWrite(t, filepath.Join(dir, "native", "settings.json"), []byte(`{"model":"sonnet","effortLevel":"high","hooks":{"example":true}}`))
+	cmd, err = a.codingCommand(m, temp, temp, nil, `{"model":"opus","effortLevel":"medium","theme":"dark"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var effective object
+	if err := json.Unmarshal([]byte(argument(cmd.Args, "--settings")), &effective); err != nil ||
+		effective["model"] != "sonnet" || effective["effortLevel"] != "high" || effective["theme"] != "dark" || effective["hooks"] != nil {
+		t.Fatalf("unexpected Claude preferences: %v, %v", effective, err)
+	}
 	mustWrite(t, marker, encode(claudeAccount{Type: "api", Key: "test-key"}))
-	cmd, err = a.codingCommand(m, temp, temp, temp, nil, "")
+	cmd, err = a.codingCommand(m, temp, temp, nil, "")
 	if err != nil || cmd.Path != bin || !contains(cmd.Env, "ANTHROPIC_API_KEY=test-key") || !contains(cmd.Env, "CLAUDE_CONFIG_DIR="+filepath.Join(dir, "api")) {
 		t.Fatal("API key must launch an isolated native client", err)
 	}
@@ -734,7 +854,7 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 	}
 	executableFixture(t, filepath.Join(a.packageDir("node"), "bin/node"), "exit 0")
 	tmp := t.TempDir()
-	cmd, err := a.codingCommand(m, tmp, tmp, tmp, nil, "")
+	cmd, err := a.codingCommand(m, tmp, tmp, nil, "")
 	if err != nil || !contains(cmd.Args, "--approve") || !contains(cmd.Args, "--no-session") || argument(cmd.Args, "--provider") != "openai-compatible" || argument(cmd.Args, "--model") != "test-model" || !contains(cmd.Env, "COMMANDER_ENDPOINT_KEY=fixture") || !contains(cmd.Env, "PI_SKIP_VERSION_CHECK=1") {
 		t.Fatal("incorrect pi command", err)
 	}
@@ -773,7 +893,7 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 			t.Fatal(err)
 		}
 		home := t.TempDir()
-		cmd, err = a.codingCommand(m, tmp, home, home, nil, settings)
+		cmd, err = a.codingCommand(m, tmp, home, nil, settings)
 		if err != nil || argument(cmd.Args, "--model") != tc.want {
 			t.Fatalf("configured %s, want %s: %v", tc.configured, tc.want, err)
 		}
@@ -786,7 +906,7 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 	}
 	home := t.TempDir()
 	overrides := `{"endpointModels":{"old":{"test-model":{"contextWindow":32000,"maxTokens":8192,"reasoning":true},"z-active":{"maxTokens":2048,"reasoning":false}},"other":{"test-model":{"maxTokens":1}}}}`
-	if _, err := a.codingCommand(m, tmp, home, home, nil, overrides); err != nil {
+	if _, err := a.codingCommand(m, tmp, home, nil, overrides); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(home, "models.json"))
@@ -797,19 +917,30 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 	if updated[0].ContextWindow != 32000 || updated[0].MaxTokens != 8192 || !updated[0].Reasoning || updated[1].Reasoning || updated[1].MaxTokens != 1024 {
 		t.Fatalf("unexpected model overrides: %+v", updated)
 	}
-	choicePath := filepath.Join(a.root, ".sessions", s.ID, "pi", m.selector()+".json")
-	for _, tc := range []struct{ saved, model, thinking string }{
-		{`{"model":"test-model","thinking":"high"}`, "test-model", "high"},
-		{`{"model":"unavailable","thinking":"high"}`, "z-preferred", ""},
+	choicePath := filepath.Join(a.root, ".secrets", "coding", m.Service, m.selector(), "selection.json")
+	legacy := filepath.Join(a.root, ".sessions", s.ID, "pi", m.selector()+".json")
+	mustWrite(t, legacy, []byte(`{"model":"z-active","thinking":"off"}`))
+	for _, tc := range []struct {
+		saved, model, thinking string
+		args                   []string
+	}{
+		{"", "z-active", "off", nil},
+		{`{"model":"test-model","thinking":"high"}`, "test-model", "high", nil},
+		{`{"model":"unavailable","thinking":"high"}`, "z-preferred", "", nil},
+		{`{"model":"z-active","thinking":"invalid"}`, "z-active", "", nil},
+		{`{"model":"z-active","thinking":"high"}`, "z-proxy", "", []string{"--model", "z-proxy"}},
+		{`{"model":"z-active","thinking":"high"}`, "z-active", "low", []string{"--thinking", "low"}},
 	} {
-		mustWrite(t, choicePath, []byte(tc.saved))
+		if tc.saved != "" {
+			mustWrite(t, choicePath, []byte(tc.saved))
+		}
 		home := t.TempDir()
-		cmd, err := a.codingCommand(m, tmp, home, home, nil, `{"defaultModel":"z-preferred"}`)
-		if err != nil || argument(cmd.Args, "--model") != tc.model || argument(cmd.Args, "--thinking") != tc.thinking || !contains(cmd.Env, "COMMANDER_PI_SELECTION="+choicePath) {
-			t.Fatalf("saved selection %s: %v", tc.saved, err)
+		cmd, err := a.codingCommand(m, tmp, home, tc.args, `{"defaultModel":"z-preferred"}`)
+		if err != nil || argument(cmd.Args, "--model") != tc.model || argument(cmd.Args, "--thinking") != tc.thinking ||
+			!contains(cmd.Env, "COMMANDER_PI_SELECTION="+choicePath) || contains(cmd.Env, "COMMANDER_PI_EXPLICIT_SELECTION=1") != (len(tc.args) > 0) {
+			t.Fatalf("saved selection %s, arguments %v: %v", tc.saved, tc.args, err)
 		}
 	}
-
 }
 
 func TestVLLMRequiresDistinctTokenSequences(t *testing.T) {
@@ -923,6 +1054,10 @@ handlers.session_start({ reason: "reload" }, ctx);
 handlers.session_start({ reason: "startup" }, ctx);
 assert.deepEqual(saved(), { model: "second", thinking: "low" });
 ctx.model.id = "manual";
+process.env.COMMANDER_PI_EXPLICIT_SELECTION = "1";
+thinking = "off";
+handlers.session_start({ reason: "startup" }, ctx);
+assert.deepEqual(saved(), { model: "manual", thinking: "off" });
 usage.tokens = 10;
 assert.equal(request({ max_completion_tokens: 1 }).max_completion_tokens, 512);
 usage.tokens = 4096;
