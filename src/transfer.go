@@ -729,11 +729,7 @@ func (a *app) importArchive(path string) (string, error) {
 		if a.hasSSH() {
 			label += " (replace matches)"
 		}
-		v := view{title: "import", info: clean(filepath.Base(path)), keys: "[space] toggle  [y] import  [esc] cancel"}
-		width, _ := a.dimensions()
-		for _, line := range (uiLine{{summary, ""}}).wrap(max(1, width-4)) {
-			v.rows = append(v.rows, row{line: line})
-		}
+		v := view{title: "import", info: clean(filepath.Base(path)), preview: summary, keys: "[space] toggle  [y] import  [esc] cancel"}
 		if p.hasProfile() {
 			v.notice = importWarning
 			v.keys = "[space] toggle  [y] delete and import  [esc] cancel"

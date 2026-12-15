@@ -129,50 +129,118 @@ func newApp(root string, in *os.File, out, errOut io.Writer) (*app, error) {
 	return a, nil
 }
 
-const help = `commander · accounts, tools and repositories for agents
+var commandHelp = []struct{ usage, summary, details string }{
+	{"menu", "open the menu without checking for updates", ""},
+	{"code", "start Codex, Claude or Pi in this session", "  commander --session NAME code"},
+	{"session [ACTION]", "list, new, edit, rename, delete, shell", `  commander session [list]             list sessions
+  commander session new NAME           create a session
+  commander session edit NAME          change accounts and repositories
+  commander session rename NAME NEW    keep open shells, tasks and containers
+  commander session delete NAME        remove session, chats and containers
+  commander session shell NAME         open a shell with this selection
 
-Sessions
-  commander                                open the session menu
-  commander menu                           open the local menu without updating
-  commander --session NAME code            open a fresh native agent
-  commander session [list]                 list sessions
-  commander session new NAME [--accounts service=user,...] [--repos owner/*,...]
-  commander session edit NAME [--accounts ...] [--repos ...]
-  commander session rename NAME NEW        keeps open shells, tasks and containers
-  commander session delete NAME            removes it and its containers
-  commander session shell NAME             opens a shell with its selection
-  commander export                         saves selected sessions, memory and optional ~/.ssh
-  commander export SESSION                 saves a session, logins, memory, agent settings and optional ~/.ssh
-  commander import [FILE.zip]              restores a profile, prepares its tools and optionally restores ~/.ssh
-  commander context                        shows the session scope and selectors
-  commander overview [SESSION]             checks account status
+new and edit open a checklist in a terminal. To set the selection directly,
+use --accounts service=user,... or --repos owner/repo,owner/* or both.
+Each option replaces its selection. Use - to clear it.
 
-Work
-  commander exec [--account ID] -- TOOL    runs a tool with the selected login
-  commander task list                      lists tasks in the session
-  commander task new PROJECT NAME [BASE]   creates an isolated worktree
-  commander task finish NAME -- CHECK      checks, integrates and cleans up
-  commander up PROJECT                     opens a trusted devcontainer using Docker
-  commander container ID -- COMMAND        runs a command in that container
-  commander exec -- dockerhub whoami       verifies a built in client login
-  commander exec -- confluence api PATH    calls a built in client API
-  commander exec -- google api PATH        reads and changes gmail and calendar
+  commander session new work --accounts github=alice --repos 'acme/*'
+  commander --session work code
 
-Installation
-  commander config codex|claude|pi [FILE|-] reads or replaces shared agent settings
-  commander memory [write REVISION]        reads or updates shared preferences
-  commander setup                          repairs used tools
-  commander update                         updates Commander and used tools
-  commander doctor                         checks the installation
-  commander version                        shows the installed build
+Services include codex, claude, openai-compatible (Pi), github, azure,
+office, hetzner, gcloud, dockerhub, confluence and google.`},
+	{"context", "show scope and account selectors", "  commander --session NAME context\n\nSelections grant no permission to act."},
+	{"overview [SESSION]", "check account status", "Without a session this checks all connected logins."},
+	{"export [SESSION]", "save an encrypted profile", `Choose sessions and memory for commander.zip or give one session name
+to save SESSION.zip. Includes logins and shared agent settings.
+Adding ~/.ssh is optional.`},
+	{"import [FILE.zip]", "preview and restore a profile", `After confirmation, a profile replaces all local sessions, logins, chats,
+memory and agent settings. Project files stay. Restoring ~/.ssh is optional.`},
 
-PROJECT is SESSION/REPO under workspaces or an absolute worktree path.
-Outside a session shell, put --session NAME right after commander. For up or
-task, add --account SELECTOR there if multiple GitHub logins match the repo.
-Services are github, azure, office, hetzner, gcloud, dockerhub, confluence,
-google, codex, claude and openai-compatible.
-Selections limit what trusted tools use. They grant no permission to act.
-`
+	{"exec [--account ID] -- TOOL", "run a tool with a session login", `  commander --session NAME exec -- gh auth status
+  commander exec --account ID -- TOOL [ARGS...]
+  commander exec -- dockerhub whoami
+  commander exec -- confluence api PATH
+  commander exec -- google help
+
+Use commander context to find account selectors.`},
+	{"task [ACTION]", "list, new, finish", `  commander task [list]                   list tasks in this session
+  commander task new PROJECT NAME [BASE]  create a worktree
+  commander task finish NAME -- CHECK     check the merge, push and clean up
+
+` + projectHelp},
+	{"up PROJECT", "open a trusted devcontainer with Docker", projectHelp},
+	{"container ID -- COMMAND", "run a command in the container", "Use the ID printed by commander up. Arguments follow COMMAND."},
+
+	{"config AGENT [FILE|-]", "read or replace shared agent settings", "AGENT is codex, claude or pi. Omit FILE to read, or use - for stdin."},
+	{"memory [write REVISION]", "read or update shared preferences", "To write, pipe the complete list to commander memory write REVISION."},
+	{"doctor", "check the installation", ""},
+	{"setup", "repair used tools", ""},
+	{"update", "update Commander and used tools", ""},
+	{"version", "show the installed build", ""},
+}
+
+const projectHelp = `PROJECT is SESSION/REPO under workspaces or an absolute worktree path.
+If several GitHub logins match, put --account ID before the command.`
+
+// Resolve help before opening a session. Tools after exec or a -- separator
+// handle their own flags.
+func helpTopic(args []string) (string, bool) {
+	if len(args) == 0 {
+		return "", false
+	}
+	name, rest := args[0], args[1:]
+	switch name {
+	case "help", "-h", "--help":
+		if len(rest) == 0 {
+			return "", true
+		}
+		return rest[0], true
+	case "session", "task":
+		if len(rest) > 0 && rest[0] == "help" {
+			return name, true
+		}
+	case "exec":
+		if len(rest) >= 2 && rest[0] == "--account" {
+			rest = rest[2:]
+		}
+		rest = rest[:min(1, len(rest))]
+	}
+	for _, arg := range rest {
+		if arg == "--" {
+			break
+		}
+		if arg == "-h" || arg == "--help" {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func (a *app) help(topic string) error {
+	if topic == "" {
+		fmt.Fprintln(a.out, "commander [--session NAME] [COMMAND]    no command opens the session menu")
+	}
+	for _, cmd := range commandHelp {
+		name, _, _ := strings.Cut(cmd.usage, " ")
+		if topic == "" {
+			if name == "menu" || name == "exec" || name == "config" {
+				fmt.Fprintln(a.out)
+			}
+			fmt.Fprintf(a.out, "  %-28s  %s\n", cmd.usage, cmd.summary)
+		} else if name == topic {
+			fmt.Fprintf(a.out, "commander %s    %s\n", cmd.usage, cmd.summary)
+			if cmd.details != "" {
+				fmt.Fprintln(a.out, "\n"+cmd.details)
+			}
+			return nil
+		}
+	}
+	if topic != "" {
+		return fmt.Errorf("unknown command %q, try commander help", topic)
+	}
+	fmt.Fprintln(a.out, "\nRun commander COMMAND --help for details, e.g. commander session --help.")
+	return nil
+}
 
 func (a *app) command(args []string) error {
 	id := os.Getenv("COMMANDER_SESSION")
@@ -183,6 +251,9 @@ func (a *app) command(args []string) error {
 			a.account = args[1]
 		}
 		args = args[2:]
+	}
+	if topic, ok := helpTopic(args); ok {
+		return a.help(topic)
 	}
 	if id != "" {
 		s, err := a.findSession(id)
@@ -231,9 +302,6 @@ func (a *app) command(args []string) error {
 		return a.sessionCommand(args[1:])
 	case "git-credential":
 		return a.gitCredential(args[1:])
-	case "help", "--help", "-h":
-		fmt.Fprint(a.out, help)
-		return nil
 	case "version", "--version":
 		fmt.Fprintln(a.out, "Commander", build, runtime.GOOS+"/"+runtime.GOARCH)
 		return nil
@@ -288,7 +356,7 @@ func (a *app) command(args []string) error {
 	case "export", "import":
 		return a.transfer(args)
 	default:
-		return fmt.Errorf("unknown command %q; run commander help", args[0])
+		return fmt.Errorf("unknown command %q, try commander help", args[0])
 	}
 }
 

@@ -741,7 +741,7 @@ func (a *app) pickCodingAccount(sessionName string, aliases loginNames) (member,
 			continue
 		}
 		picks = append(picks, member{Service: service})
-		options = append(options, "+ "+serviceName(service))
+		options = append(options, "+ "+menuService(service))
 	}
 	i, err := admin.choose("agent · "+sessionName, options, 0)
 	if err != nil {
@@ -756,7 +756,7 @@ func (a *app) pickCodingAccount(sessionName string, aliases loginNames) (member,
 		return member{}, err
 	}
 	defer unlock()
-	admin.clearHeading(serviceName(m.Service))
+	admin.clearHeading(menuService(m.Service))
 	return admin.connectCoding(m.Service, "")
 }
 

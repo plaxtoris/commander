@@ -2,15 +2,23 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 )
 
-const homeKeys = "[enter] start  [e] edit  [r] rename session  [d] delete  [c] check  [t] tools  [x] export  [i] import  [q] quit"
-const editKeys = "[space] toggle  [esc] back"
+const homeKeys = "[enter] start  [n] new  [e] edit  [r] rename session  [d] delete"
 
 type menuAction struct{ key, label string }
+
+func menuService(service string) string {
+	name := serviceName(service)
+	if agent := agents[service]; agent != "" && agent != name {
+		return agent + " · " + name
+	}
+	return name
+}
 
 func (a *app) actions(title string, actions []menuAction) (string, error) {
 	labels := make([]string, len(actions))
@@ -33,6 +41,7 @@ func (a *app) menu(showCommanderUpdate bool) error {
 	updates := func() menuUpdates { return admin.menuUpdates(showCommanderUpdate) }
 	notice, tone, focus, at := "", "", admin.lastSession(), 0
 	var checking <-chan struct{}
+	manualCheck := false
 	check := true
 	var restore func()
 	defer func() {
@@ -53,21 +62,26 @@ func (a *app) menu(showCommanderUpdate bool) error {
 		if check {
 			checking, check = admin.checkHealth(all, states), false
 		}
-		names := 0
+		names, hasAccounts := 0, false
 		for _, s := range all {
+			hasAccounts = hasAccounts || len(s.Accounts) > 0
 			names = max(names, min(24, textWidth(s.Name)))
 		}
-		// One calm line per session; the selected one lists its accounts below.
+		// Keep space for the agent even beside a long session name.
 		rows := []row{}
 		for i, s := range all {
 			if a.session != nil && s.ID == a.session.ID {
 				title = "session " + s.Name
 			}
 			used := s.summary(aliases)
-			r := row{pick: true, line: uiLine{{pad(s.Name, names), "1"}, {"   " + used, "2"}}}
-			issues := healthIssues(s, states)
-			if len(issues) > 0 {
-				r.line = append(r.line, uiSpan{"  !", "33"})
+			warning := len(healthIssues(s, states)) > 0
+			r := row{pick: true}
+			r.label = func(width int) uiLine {
+				name := pad(s.Name, min(names, width/3))
+				if warning {
+					return uiLine{{name, "1"}, {" ! ", "33"}, {used, "2"}}
+				}
+				return uiLine{{name, "1"}, {"   " + used, "2"}}
 			}
 			r.detail = func(width int) []uiLine {
 				groups := s.groups(aliases)
@@ -91,16 +105,21 @@ func (a *app) menu(showCommanderUpdate bool) error {
 			}
 			rows = append(rows, r)
 		}
-		rows = append(rows, row{pick: true, line: uiLine{{"+ new session", "36"}}, keys: "[enter] create  [c] check  [t] tools  [x] export  [i] import  [q] quit"})
 		issues := accountIssues(all, states)
-		keys := homeKeys
+		actions := "[t] tools  [x] export  [i] import  [q] quit"
+		if hasAccounts {
+			actions = "[c] check accounts  " + actions
+		}
 		if len(issues) > 0 {
-			keys = "[l] account issues  " + keys
-			rows[len(all)].keys = "[l] account issues  " + rows[len(all)].keys
+			actions = "[l] account issues  " + actions
 			if notice == "" {
 				notice, tone = attentionLabel(len(issues)), "33"
 			}
+		} else if manualCheck && checking == nil && notice == "" {
+			notice, tone = "account check complete", "32"
 		}
+		manualCheck = manualCheck && checking != nil
+		rows = append(rows, row{pick: true, line: uiLine{{"+ new session", "36"}}, keys: "[enter] create  " + actions})
 		info := count(len(all), "session")
 		if checking != nil {
 			info += " · checking accounts…"
@@ -113,7 +132,7 @@ func (a *app) menu(showCommanderUpdate bool) error {
 				return err
 			}
 		}
-		key, i, err := admin.list(view{title: title, info: info, keys: keys, notice: notice, tone: tone, rows: rows, refresh: checking, updates: updates}, at)
+		key, i, err := admin.list(view{title: title, info: info, keys: homeKeys + "  " + actions, notice: notice, tone: tone, rows: rows, refresh: checking, updates: updates}, at)
 		if err != nil {
 			return err
 		}
@@ -155,6 +174,10 @@ func (a *app) menu(showCommanderUpdate bool) error {
 			if checking == nil {
 				checking = admin.checkHealth(all, nil)
 			}
+			manualCheck = checking != nil
+			if !manualCheck {
+				notice, tone = "no session accounts to check", "2"
+			}
 		case key == "l" && len(issues) > 0:
 			notice, err = admin.reviewAccountIssues(all, issues, aliases)
 		case key == "n" || key == "enter" && i == len(all):
@@ -172,7 +195,7 @@ func (a *app) menu(showCommanderUpdate bool) error {
 		case key == "r" || key == "R":
 			focus = s.ID
 			var name string
-			name, err = admin.prompt("rename session", s.Name, nil)
+			name, err = admin.sessionName("rename session", s.Name, s.ID)
 			if err == nil && name != s.Name {
 				err = admin.renameSession(s, name)
 				if err == nil {
@@ -188,10 +211,10 @@ func (a *app) menu(showCommanderUpdate bool) error {
 				selected = issues[0].id()
 			}
 			focus = s.ID
-			_, _, err = admin.editSelection(s.Name, &s, selected)
+			err = admin.editSelection(&s, selected, false)
 		case key == "d":
 			err = errCancelled
-			if admin.ask("delete session " + s.Name + "? logins stay connected.") {
+			if admin.ask("delete session " + s.Name + "? removes chats and containers. keeps projects and logins.") {
 				err = admin.deleteSession(s)
 				notice = s.Name + " deleted"
 			}
@@ -215,7 +238,7 @@ func (a *app) reviewAccountIssues(all []session, issues []accountIssue, aliases 
 			keys = "[enter] edit accounts  [c] check again  [esc] back"
 		}
 		status, tone := statusLabel(issue.State)
-		line := append(uiLine{{serviceName(issue.Service) + "  ", "2"}}, aliases.item(issue.member)...)
+		line := append(uiLine{{menuService(issue.Service) + "  ", "2"}}, aliases.item(issue.member)...)
 		rows[i] = row{pick: true, line: append(line, uiSpan{"  " + status, tone}),
 			keys: keys,
 			detail: func(width int) []uiLine {
@@ -247,7 +270,7 @@ func (a *app) reviewAccountIssues(all []session, issues []accountIssue, aliases 
 			}
 			if issue.State == "Missing account" {
 				target := all[issue.first]
-				_, _, err := a.editSelection(target.Name, &target, issue.id())
+				err := a.editSelection(&target, issue.id(), false)
 				a.resolve([]member{issue.member})
 				return "", err
 			}
@@ -256,19 +279,30 @@ func (a *app) reviewAccountIssues(all []session, issues []accountIssue, aliases 
 	}
 }
 
+func (a *app) sessionName(label, value, id string) (string, error) {
+	for {
+		name, err := a.prompt(label, value, nil)
+		if err != nil {
+			return "", err
+		}
+		if err = a.checkName(name, id); err == nil {
+			return name, nil
+		}
+		fmt.Fprint(a.out, "\x1b[A\r\x1b[J  ", a.style(clean(err.Error()), "33"), "\r\n")
+		value = name
+	}
+}
+
 func (a *app) createSession() (session, error) {
-	name, err := a.prompt("name", "", nil)
+	name, err := a.sessionName("name", "", "")
 	if err != nil {
 		return session{}, err
 	}
-	if err = a.checkName(name, ""); err != nil {
+	s := session{Name: name}
+	if err = a.editSelection(&s, "", true); err != nil {
 		return session{}, err
 	}
-	accounts, repos, err := a.editSelection(name, nil)
-	if err != nil {
-		return session{}, err
-	}
-	return a.newSession(name, accounts, repos)
+	return a.newSession(name, s.Accounts, s.Repositories)
 }
 
 func (a *app) loading(title string) {
@@ -289,17 +323,13 @@ type target struct {
 
 // Editing an existing session saves each change before redrawing. A new
 // session collects its selections until the user creates it.
-func (a *app) editSelection(title string, existing *session, focus ...string) ([]member, []string, error) {
+func (a *app) editSelection(s *session, focus string, launch bool) error {
 	a = a.admin()
-	creating := existing == nil
-	var accounts []member
-	var repos []string
-	if existing != nil {
-		accounts, repos = existing.Accounts, existing.Repositories
-	}
+	creating := s.ID == ""
+	repos := s.Repositories
 	chosen, ticked := map[string]bool{}, map[string]bool{}
 	routes := map[string]string{}
-	for _, m := range accounts {
+	for _, m := range s.Accounts {
 		chosen[m.id()] = true
 		for _, repo := range m.Repos {
 			routes[strings.ToLower(repo)] = m.id()
@@ -317,10 +347,10 @@ selection:
 	for {
 		aliases, err := newStorage(a.root).loginNames()
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		if reload {
-			a.loading(title)
+			a.loading(s.Name)
 			if showScope {
 				logins, failed = a.logins()
 			} else {
@@ -330,7 +360,7 @@ selection:
 			for _, r := range logins {
 				known[r.id()] = true
 			}
-			for _, m := range accounts {
+			for _, m := range s.Accounts {
 				if !known[m.id()] {
 					state := "Missing account"
 					if failed[m.Service] != "" {
@@ -355,7 +385,7 @@ selection:
 				continue
 			}
 			if _, ok := owners[r.id()]; !ok && ready(r.State) {
-				a.loading(title)
+				a.loading(s.Name)
 				found, err := a.githubOwners(r.member)
 				if err != nil {
 					_, user := r.github()
@@ -419,25 +449,29 @@ selection:
 			}
 			return err
 		}
-		keys := editKeys
-		quickStart := false
-		if creating {
-			quickStart = true
-			for _, r := range logins {
-				if chosen[r.id()] && codingService(r.Service) {
-					quickStart = false
-					break
-				}
-			}
-			keys = "[enter] start  [space] select  [esc] cancel"
-			if quickStart {
-				keys = "[enter] create  [space] select  [esc] cancel"
-			}
+		back, addLabel := "[esc] back", "add account"
+		if !showScope {
+			addLabel = "add agent"
 		}
-		back := "[esc] back"
 		if creating {
 			back = "[esc] cancel"
 		}
+		hasAgent := slices.ContainsFunc(logins, func(r account) bool {
+			return codingService(r.Service) && chosen[r.id()]
+		})
+		quickStart := func(r account) bool {
+			return creating && !hasAgent && codingService(r.Service) && ready(r.State)
+		}
+		primary := func(agent bool) string {
+			if !creating {
+				return "[space] toggle"
+			}
+			if launch && (hasAgent || agent) {
+				return "[enter] start  [space] toggle"
+			}
+			return "[enter] create  [space] toggle"
+		}
+		keys := primary(false) + "  " + back
 		rows, targets := []row{}, []target{}
 		header := func(text string) {
 			rows, targets = append(rows, row{line: uiLine{{text, "1"}}}), append(targets, target{login: -1})
@@ -454,7 +488,7 @@ selection:
 					continue
 				}
 				if first {
-					header(serviceName(service))
+					header(menuService(service))
 					first = false
 				}
 				name, context := aliases.display(r.member)
@@ -463,26 +497,25 @@ selection:
 					status, color := statusLabel(r.State)
 					line = append(line, uiSpan{"  " + status, color})
 				}
-				rowKeys := keys
-				if quickStart && codingService(r.Service) && ready(r.State) {
-					rowKeys = "[enter] start  [space] select  [esc] cancel"
+				rowKeys := primary(quickStart(r)) + "  [a] " + addLabel
+				if r.canReconnect() && (!creating || !ready(r.State)) {
+					rowKeys += "  [l] sign in again"
 				}
-				if ready(r.State) || r.State == "Sign in again" {
-					rowKeys = "[d] delete login  " + rowKeys
+				if !creating {
+					rowKeys += "  [r] rename login"
+					if ready(r.State) || r.State == "Sign in again" {
+						rowKeys += "  [d] delete login"
+					}
 				}
-				rowKeys = "[r] rename login  " + rowKeys
-				rendered := row{indent: 2, pick: true, line: line, keys: rowKeys}
-				if r.canReconnect() {
-					rendered.keys = "[l] sign in again  " + rendered.keys
-				}
-				if len(focus) > 0 && focus[0] == r.id() {
-					at, focus = len(rows), nil
+				rendered := row{indent: 2, pick: true, line: line, keys: rowKeys + "  " + back}
+				if focus == r.id() {
+					at, focus = len(rows), ""
 				}
 				rows, targets = append(rows, rendered), append(targets, target{login: i})
 			}
 			if failed[service] != "" {
 				if first {
-					header(serviceName(service))
+					header(menuService(service))
 				}
 				status, color := statusLabel(failed[service])
 				rows, targets = append(rows, row{indent: 4, line: uiLine{{status, color}}}), append(targets, target{login: -1})
@@ -501,7 +534,7 @@ selection:
 							}
 						}
 						r.line = append(r.line, uiSpan{"  · " + label, "2"})
-						r.keys = "[g] github login  " + keys
+						r.keys = primary(false) + "  [g] github login  " + back
 					}
 					rows, targets = append(rows, r), append(targets, target{login: -1, scope: scope})
 				}
@@ -515,14 +548,13 @@ selection:
 			}
 			rows, targets = append(rows, row{line: uiLine{{label, "2"}}}), append(targets, target{login: -1})
 		}
-		addLabel := "add account"
-		if !showScope {
-			addLabel = "add agent"
-		}
 		rows, targets = append(rows, row{pick: true, line: uiLine{{"+ " + addLabel, "36"}}, keys: "[enter] " + addLabel + "  " + back}), append(targets, target{login: -1, add: true})
 		if !showScope {
-			rows = append(rows, row{pick: true, line: uiLine{{"accounts & repos", ""}}, keys: "[enter] choose scope  [esc] cancel"})
+			rows = append(rows, row{pick: true, line: uiLine{{"accounts & repos", ""}}, keys: "[enter] show all  [esc] cancel"})
 			targets = append(targets, target{login: -1, expand: true})
+		} else if creating && len(logins) == 0 {
+			rows = append(rows, row{pick: true, line: uiLine{{"create empty session", ""}}, keys: "[enter] create  " + back})
+			targets = append(targets, target{login: -1})
 		}
 		issues := 0
 		for _, r := range logins {
@@ -534,14 +566,17 @@ selection:
 		if issues > 0 {
 			info = "! " + attentionLabel(issues)
 		}
-		key, i, err := a.list(view{title: title, info: info, keys: keys, notice: notice, tone: tone, rows: rows}, at)
+		key, i, err := a.list(view{title: s.Name, info: info, keys: keys, notice: notice, tone: tone, rows: rows}, at)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		notice, tone, at = "", "", i
 		t := targets[i]
 		if key == "enter" && t.expand {
 			showScope, reload = true, true
+			if len(logins) == 0 {
+				at = 0
+			}
 			continue
 		}
 		if key == "enter" && t.repo {
@@ -550,16 +585,16 @@ selection:
 		var oldChosen, oldTicked map[string]bool
 		var oldRoutes map[string]string
 		oldRepos := repos
-		if existing != nil {
+		if !creating {
 			oldChosen, oldTicked, oldRoutes = maps.Clone(chosen), maps.Clone(ticked), maps.Clone(routes)
 		}
 		changed := false
 		switch {
 		case key == "esc" || key == "q":
 			if creating {
-				return nil, nil, errCancelled
+				return errCancelled
 			}
-			return nil, nil, nil
+			return nil
 		case (key == "r" || key == "R") && t.login >= 0:
 			m := logins[t.login].member
 			current, _ := aliases.display(m)
@@ -581,7 +616,7 @@ selection:
 			} else if !errors.Is(err, errCancelled) {
 				notice = err.Error()
 			}
-			focus, reload, owners = []string{r.id()}, true, map[string][]string{}
+			focus, reload, owners = r.id(), true, map[string][]string{}
 		case key == "a" || key == "enter" && t.add:
 			added, err := a.addLogin(!showScope)
 			if err != nil && !errors.Is(err, errCancelled) {
@@ -595,7 +630,7 @@ selection:
 					logins = append(logins, addedLogin)
 				}
 				chosen[m.id()] = true
-				focus = []string{m.id()}
+				focus = m.id()
 				if !codingService(m.Service) {
 					showScope = true
 				}
@@ -603,7 +638,7 @@ selection:
 			reload = len(added) > 0 || err == nil
 			changed = len(added) > 0
 		case key == "enter" && creating:
-			if quickStart && t.login >= 0 && codingService(logins[t.login].Service) && ready(logins[t.login].State) {
+			if t.login >= 0 && quickStart(logins[t.login]) {
 				chosen[logins[t.login].id()] = true
 			}
 		case key == "add-repo":
@@ -646,10 +681,7 @@ selection:
 						delete(chosen, login.id())
 					}
 				}
-				accounts = without(accounts, func(m member) bool { return loginMatchesRemoval(m, r.member) })
-				if existing != nil {
-					existing.Accounts = accounts
-				}
+				s.Accounts = without(s.Accounts, func(m member) bool { return loginMatchesRemoval(m, r.member) })
 				notice, tone, reload = "login deleted", "32", true
 			} else if !errors.Is(err, errCancelled) {
 				notice = err.Error()
@@ -693,16 +725,17 @@ selection:
 				}
 			}
 		}
+		if !creating {
+			if err := a.saveSelection(*s, selected, scoped); err != nil {
+				chosen, ticked, routes, repos = oldChosen, oldTicked, oldRoutes, oldRepos
+				notice = err.Error()
+				continue
+			}
+		}
+		s.Accounts, s.Repositories = selected, scoped
 		if finish {
-			return selected, scoped, nil
+			return nil
 		}
-		if err := a.saveSelection(*existing, selected, scoped); err != nil {
-			chosen, ticked, routes, repos = oldChosen, oldTicked, oldRoutes, oldRepos
-			notice = err.Error()
-			continue
-		}
-		existing.Accounts, existing.Repositories = selected, scoped
-		accounts = selected
 		notice, tone = "saved", "32"
 	}
 }
@@ -742,7 +775,7 @@ func (a *app) addLogin(agentsOnly bool) ([]member, error) {
 	var choices []menuAction
 	for _, service := range services {
 		if !agentsOnly || codingService(service) {
-			choices = append(choices, menuAction{service, serviceName(service)})
+			choices = append(choices, menuAction{service, menuService(service)})
 		}
 	}
 	title := "add agent"
@@ -755,7 +788,7 @@ func (a *app) addLogin(agentsOnly bool) ([]member, error) {
 		return nil, err
 	}
 	service, mode, _ := strings.Cut(action, " ")
-	a.clearHeading(serviceName(service))
+	a.clearHeading(menuService(service))
 	var google tokenLogin
 	if service == "google" {
 		if google, err = a.signInGoogle(nil); err != nil {
@@ -822,7 +855,7 @@ func (r account) canRepair() bool {
 }
 
 func (a *app) reconnect(m member) error {
-	a.clearHeading(serviceName(m.Service))
+	a.clearHeading(menuService(m.Service))
 	if m.Service == "github" {
 		return a.reconnectGitHub(m)
 	}
@@ -891,7 +924,7 @@ func (a *app) removeLogin(r account, logins []account, aliases loginNames) error
 		}
 	}
 	name, _ := aliases.display(r.member)
-	question := "delete login " + serviceName(r.Service) + " " + name + "?"
+	question := "delete login " + menuService(r.Service) + " " + name + "?"
 	if len(users) > 0 {
 		question += " used by " + strings.Join(users, ", ") + "."
 	}

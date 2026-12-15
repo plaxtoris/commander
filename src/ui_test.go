@@ -167,6 +167,8 @@ func TestInteractiveRenameEditAndDelete(t *testing.T) {
 	s.wait(t, "rename session: work")
 	s.send(t, "\x15Zeta\r")
 	s.wait(t, "session zeta already exists")
+	s.send(t, "\x1b")
+	s.wait(t, "[q] quit")
 	s.send(t, "e")
 	s.wait(t, "[x] Büro")
 	s.send(t, "jr")
@@ -482,6 +484,114 @@ func TestAgentUpdateInOpenMenus(t *testing.T) {
 		if err := ui.command.Wait(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestMenuResizeKeepsCurrentSession(t *testing.T) {
+	a := testApp(t)
+	for _, name := range []string{"a", "b", "c", "one long session name in the list"} {
+		addSession(t, a, name)
+	}
+	s := openUI(t, a.root)
+	s.wait(t, "[q] quit")
+	if !strings.Contains(s.output, "[n]") || strings.Contains(s.output, "[c]") {
+		t.Fatal("expected new session shortcut and no accounts to check", s.output)
+	}
+	s.send(t, "j")
+	s.wait(t, "› b")
+	start := len(s.output)
+	if err := pty.Setsize(s.file, &pty.Winsize{Rows: 6, Cols: 27}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait(t, "[q] quit")
+	frame := terminalControls.ReplaceAllString(s.output[start:], "")
+	for _, want := range []string{"2/5", "› b", "no accounts", "[enter] start", "[e] edit"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("missing %q after resize: %s", want, frame)
+		}
+	}
+	if strings.Count(frame, "\n") != 5 {
+		t.Fatal("menu scrolled out of view", frame)
+	}
+	s.send(t, "G")
+	s.wait(t, "› + new session")
+	if err := pty.Setsize(s.file, &pty.Winsize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait(t, "[x] export")
+	s.send(t, "t")
+	s.wait(t, "[r] check and repair")
+	if err := pty.Setsize(s.file, &pty.Winsize{Rows: 8, Cols: 27}); err != nil {
+		t.Fatal(err)
+	}
+	s.wait(t, "[r] check  [esc] back")
+	s.send(t, "q")
+	s.wait(t, "[q] quit")
+	s.send(t, "q")
+	if err := s.command.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInteractiveEmptySession(t *testing.T) {
+	a := testApp(t)
+	addSession(t, a, "Büro")
+	s := openUI(t, a.root)
+	s.wait(t, "[n] new")
+	s.send(t, "n")
+	s.wait(t, "name:")
+	s.send(t, "Büro\r")
+	s.wait(t, "session Büro already exists")
+	// Home, right, delete ü, insert a new letter and append at the end.
+	s.send(t, "\x1b[1~\x1b[C\x1b[3~ä\x1b[4~1\x1b[D2\x1b[1;5D\r")
+	s.wait(t, "accounts & repos")
+	s.send(t, "j\r")
+	s.wait(t, "create empty session")
+	s.send(t, "j\r")
+	s.wait(t, "Bäro21 created")
+	s.send(t, "q")
+	if err := s.command.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := a.findSession("Bäro21"); err != nil || len(saved.Accounts)+len(saved.Repositories) != 0 {
+		t.Fatal(saved, err)
+	}
+}
+
+func TestInteractiveSessionCLI(t *testing.T) {
+	a := testApp(t)
+	mustWrite(t, filepath.Join(a.root, ".secrets/coding/codex/work/auth.json"), encode(object{"OPENAI_API_KEY": "fixture"}))
+	s := openUICommand(t, a.root, []string{"session", "new", "demo"})
+	s.wait(t, "[esc] cancel")
+	frame := terminalControls.ReplaceAllString(s.output, "")
+	if !strings.Contains(frame, "[enter] create  [space] toggle  [a] add agent") || strings.Contains(frame, "delete login") {
+		t.Fatal("unexpected actions during creation", frame)
+	}
+	s.send(t, "a")
+	s.wait(t, "pi · openai-compatible")
+	s.send(t, "\x1b")
+	s.wait(t, "[enter] create")
+	s.send(t, "\r")
+	s.wait(t, "session demo created")
+	if err := s.command.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := a.findSession("demo"); err != nil || len(saved.Accounts) != 1 || saved.Accounts[0].Account != "work" {
+		t.Fatal(saved, err)
+	}
+}
+
+func TestInteractiveAccountCheck(t *testing.T) {
+	a := testApp(t)
+	useHetzner(t, a)
+	addSession(t, a, "work", hMember("existing"))
+	s := openUI(t, a.root)
+	s.wait(t, "[c] check accounts")
+	s.send(t, "c")
+	s.wait(t, "account check complete")
+	s.send(t, "q")
+	if err := s.command.Wait(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -821,6 +931,13 @@ func TestInteractiveMenuShowsSelectedAccounts(t *testing.T) {
 			s.wait(t, "[q] quit")
 			start := strings.LastIndex(s.output, "\x1b[H")
 			frame = terminalControls.ReplaceAllString(s.output[start:], "")
+			// The check can finish on either side of a movement key.
+			if strings.Contains(frame, "accounts need attention") {
+				if strings.Count(frame, " ! ") != 2 {
+					t.Fatal("expected a warning beside each affected session", frame)
+				}
+				frame = strings.ReplaceAll(frame, " ! ", "   ")
+			}
 		}
 		for _, line := range step.want {
 			if !strings.Contains(frame, line) {
@@ -897,6 +1014,16 @@ func TestInteractiveSSHTransfer(t *testing.T) {
 			s.wait(t, "[x] restore ~/.ssh")
 		}
 		if choice == "cancel" {
+			if err := pty.Setsize(s.file, &pty.Winsize{Rows: 6, Cols: 32}); err != nil {
+				t.Fatal(err)
+			}
+			s.wait(t, "resize to review import")
+			s.send(t, "y")
+			s.wait(t, "resize to review import")
+			if err := pty.Setsize(s.file, &pty.Winsize{Rows: 14, Cols: 60}); err != nil {
+				t.Fatal(err)
+			}
+			s.wait(t, "[x] restore ~/.ssh")
 			s.send(t, "\x1b")
 			s.wait(t, "[q] quit")
 		} else {

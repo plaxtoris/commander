@@ -110,7 +110,7 @@ func (a *app) taskCommand(args []string) error {
 		return errNoSession
 	}
 	if len(args) == 0 {
-		return errors.New("task commands: new PROJECT NAME [BASE], list, finish NAME -- CHECK [ARGS...]")
+		args = []string{"list"}
 	}
 	unlock, err := a.sessionLock(a.session.ID, true, true)
 	if err != nil {
@@ -163,7 +163,7 @@ func (a *app) taskCommand(args []string) error {
 		}
 		return a.finishTask(args[1], args[3:])
 	default:
-		return errors.New("unknown task command")
+		return fmt.Errorf("unknown task command %q, try commander task --help", args[0])
 	}
 }
 

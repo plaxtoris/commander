@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -52,32 +54,43 @@ func (a *app) key() (string, error) {
 	if _, err := a.in.Read(b); err != nil {
 		return "", err
 	}
-	if b[0] != '[' {
+	if b[0] != '[' && b[0] != 'O' {
 		return "escape", nil
 	}
-	if _, err := a.in.Read(b); err != nil {
-		return "", err
-	}
-	switch b[0] {
-	case 'A', 'Z':
-		return "up", nil
-	case 'B':
-		return "down", nil
-	case 'H':
-		return "home", nil
-	case 'F':
-		return "end", nil
-	case '5', '6':
-		page := b[0]
-		if _, err := a.in.Read(b); err != nil {
+	// Read through the final byte, including parameters such as 3~ for delete.
+	// An unknown sequence must not type its suffix into a field.
+	var seq [32]byte
+	for i := range seq {
+		if ready, err := a.inputReady(50 * time.Millisecond); err != nil || !ready {
 			return "", err
 		}
-		if b[0] == '~' && page == '5' {
-			return "pageup", nil
+		if _, err := a.in.Read(seq[i : i+1]); err != nil {
+			return "", err
 		}
-		if b[0] == '~' {
+		if seq[i] < 0x40 || seq[i] > 0x7e {
+			continue
+		}
+		switch string(seq[:i+1]) {
+		case "A", "Z":
+			return "up", nil
+		case "B":
+			return "down", nil
+		case "C":
+			return "right", nil
+		case "D":
+			return "left", nil
+		case "H", "1~", "7~":
+			return "home", nil
+		case "F", "4~", "8~":
+			return "end", nil
+		case "3~":
+			return "delete", nil
+		case "5~":
+			return "pageup", nil
+		case "6~":
 			return "pagedown", nil
 		}
+		break
 	}
 	return "", nil
 }
@@ -129,6 +142,7 @@ func (a *app) raw() (func(), error) {
 // row may describe itself below the list, wrapped to the given width.
 type row struct {
 	line   uiLine
+	label  func(width int) uiLine
 	detail func(width int) []uiLine
 	keys   string
 	indent int
@@ -136,12 +150,12 @@ type row struct {
 }
 
 type view struct {
-	title, info, keys string
-	notice, tone      string
-	rows              []row
-	refresh           <-chan struct{}
-	updates           func() menuUpdates
-	live              bool
+	title, info, keys     string
+	notice, tone, preview string
+	rows                  []row
+	refresh               <-chan struct{}
+	updates               func() menuUpdates
+	live                  bool
 }
 
 func heading(title string) uiLine {
@@ -264,6 +278,69 @@ func (u menuUpdates) lines(width, rows int) []uiLine {
 	return lines
 }
 
+// Keep the current row on screen. Decorative lines and secondary shortcuts
+// give way first when the terminal gets shorter.
+func (v view) layout(keys string, width, height int, updates menuUpdates) (top, foot []uiLine, room int) {
+	var notice []uiLine
+	if v.notice != "" {
+		tone := v.tone
+		if tone == "" {
+			tone = "33"
+		}
+		notice = uiLine{{v.notice, tone}}.wrap(width)
+	}
+	if v.preview != "" {
+		notice = append(notice, uiLine{{v.preview, ""}}.wrap(width)...)
+	}
+	top = []uiLine{heading(v.title)}
+	foot = hints(keys, width)
+	if v.preview != "" && 1+len(notice)+len(v.rows)+len(foot) > height {
+		return nil, nil, 0
+	}
+	minRows := max(1, min(3, len(v.rows)))
+	if n := max(1, height-1-minRows-len(notice)); len(foot) > n {
+		// Keep the way back beside the first actions when space permits.
+		back := keys[strings.LastIndex(keys, "  ")+2:]
+		last := foot[n-1].plain()
+		if textWidth(last)+2+textWidth(back) <= width {
+			foot[n-1] = hints(last+"  "+back, width)[0]
+		} else if n > 1 {
+			foot[n-1] = hints(back, width)[0]
+		}
+		foot = foot[:n]
+	}
+	if height < 3 {
+		return nil, foot[:height-1], 1
+	}
+	if n := height - 2 - len(foot); len(notice) > n {
+		notice = notice[:n]
+		if n > 0 {
+			notice[n-1] = append(notice[n-1], uiSpan{"…", ""})
+		}
+	}
+	extra := height - 1 - len(foot) - len(notice) - minRows
+	if extra > 0 {
+		top = append(top, buildDivider(width))
+	}
+	if extra > 1 {
+		if v.live {
+			top = append(top, progressLine(updates.steps, width))
+		} else {
+			top = append(top, updates.lines(width, max(1, extra-2))...)
+		}
+	}
+	top = append(top, notice...)
+	room = height - len(top) - len(foot)
+	if len(notice) > 0 && room > minRows+1 {
+		top = append(top, nil)
+		room--
+	}
+	if room > minRows {
+		room--
+	}
+	return top, foot, room
+}
+
 // List draws a full height screen with the key hints at the bottom and
 // returns the pressed key with the selected row. It handles movement itself.
 // The cursor stays at the hints, so a prompt can replace them.
@@ -302,80 +379,85 @@ func (a *app) list(v view, at int) (string, int, error) {
 		if len(picks) > 0 {
 			selected = picks[cur]
 		}
-		body := []uiLine{}
-		for i, r := range v.rows {
-			line := uiLine{{strings.Repeat(" ", r.indent), ""}}
-			content := r.line
-			if r.pick {
-				mark := uiSpan{"  ", ""}
-				if i == selected {
-					mark = uiSpan{"› ", "1;36"}
-					content = highlight(content)
-				}
-				line = append(line, mark)
-			}
-			body = append(body, append(line, content...))
-		}
 		keys := v.keys
 		if selected >= 0 && v.rows[selected].keys != "" {
 			keys = v.rows[selected].keys
 		}
-		foot := hints(keys, limit)
-		var notice []uiLine
-		if v.notice != "" {
-			tone := v.tone
-			if tone == "" {
-				tone = "33"
+		top, foot, room := v.layout(keys, limit, height, updates)
+		if room == 0 {
+			// A confirmation must keep the entire import preview visible.
+			fmt.Fprint(a.out, "\x1b[H\x1b[2J  ", a.renderLine(uiLine{{"resize to review import", "33"}}, limit))
+			key, err := a.listKey(v, watchFD, &updates)
+			if err != nil || key == "escape" || key == "\x03" || key == "\x04" || key == "q" || key == "n" {
+				return "esc", selected, err
 			}
-			notice = append(uiLine{{v.notice, tone}}.wrap(limit), nil)
+			continue
 		}
-		top := []uiLine{heading(v.title), buildDivider(limit)}
-		hintRows := max(1, height-len(top)-len(foot)-len(notice)-min(3, len(body))-1)
-		if v.live {
-			top = append(top, progressLine(updates.steps, limit))
-		} else {
-			top = append(top, updates.lines(limit, hintRows)...)
-		}
-		top = append(top, notice...)
-		room := max(1, height-len(top)-len(foot)-1)
-		// Details follow the list while it keeps room for a few rows.
-		detail := []uiLine{}
+		var detail []uiLine
 		if selected >= 0 && v.rows[selected].detail != nil {
 			indent := v.rows[selected].indent + 2
-			detail = append(detail, nil)
-			for _, line := range v.rows[selected].detail(limit - indent) {
-				detail = append(detail, append(uiLine{{strings.Repeat(" ", indent), ""}}, line...))
+			lines := v.rows[selected].detail(limit - indent)
+			if len(lines) > 0 && room-1-len(lines) >= min(len(v.rows), 3) {
+				detail = append(detail, nil)
+				for _, line := range lines {
+					detail = append(detail, append(uiLine{{strings.Repeat(" ", indent), ""}}, line...))
+				}
+				room -= len(detail)
 			}
 		}
-		if room-len(detail) >= min(len(body), 3) {
-			room -= len(detail)
-		} else {
-			detail = nil
-		}
-		info := v.info
-		if len(body) > room {
-			info = strings.TrimSpace(fmt.Sprintf("%s  %d/%d", info, cur+1, len(picks)))
-		}
-		if gap := limit - textWidth(top[0].plain()) - textWidth(info); info != "" && gap >= 2 {
-			top[0] = append(top[0], uiSpan{strings.Repeat(" ", gap) + info, "2"})
+		if len(top) > 0 {
+			info := v.info
+			space := limit - textWidth(top[0].plain())
+			if len(v.rows) > room && len(picks) > 1 {
+				position := fmt.Sprintf("%d/%d", cur+1, len(picks))
+				info = strings.TrimSpace(info + "  " + position)
+				if textWidth(info)+2 > space {
+					info = position
+				}
+			}
+			if gap := space - textWidth(info); info != "" && gap >= 2 {
+				top[0] = append(top[0], uiSpan{strings.Repeat(" ", gap) + info, "2"})
+			}
 		}
 		at := max(0, selected)
-		offset = max(0, min(offset, at, len(body)-room), at-room+1)
+		offset = max(0, min(offset, at, len(v.rows)-room), at-room+1)
 		var screen strings.Builder
 		screen.WriteString("\x1b[H")
-		put := func(line uiLine) { screen.WriteString("\x1b[2K  " + a.renderLine(line, limit) + "\r\n") }
-		lines := append(append(top, body[offset:min(len(body), offset+room)]...), detail...)
-		for len(lines) <= len(top)+room+len(detail) {
-			lines = append(lines, nil)
-		}
-		for _, line := range lines {
-			put(line)
-		}
-		for i, line := range foot {
-			screen.WriteString("\x1b[2K  " + a.renderLine(line, limit))
-			if i < len(foot)-1 {
+		written := 0
+		put := func(line uiLine) {
+			if written > 0 {
 				screen.WriteString("\r\n")
 			}
+			screen.WriteString("\x1b[2K  " + a.renderLine(line, limit))
+			written++
+		}
+		for _, line := range top {
+			put(line)
+		}
+		for i := offset; i < min(len(v.rows), offset+room); i++ {
+			r := v.rows[i]
+			line := uiLine{{strings.Repeat(" ", r.indent), ""}}
+			if r.label != nil {
+				r.line = r.label(limit - r.indent - 2)
+			}
+			if r.pick {
+				mark := uiSpan{"  ", ""}
+				if i == selected {
+					mark = uiSpan{"› ", "1;36"}
+					r.line = highlight(r.line)
+				}
+				line = append(line, mark)
+			}
+			put(append(line, r.line...))
+		}
+		for _, line := range detail {
+			put(line)
+		}
+		for written < height-len(foot) {
+			put(nil)
+		}
+		for _, line := range foot {
+			put(line)
 		}
 		screen.WriteString("\x1b[J")
 		if len(foot) > 1 {
@@ -416,13 +498,29 @@ func (a *app) list(v view, at int) (string, int, error) {
 	}
 }
 
-// The idle home screen sleeps until input or a change in the installation.
+// Wake the same poll that waits for keys, without polling the terminal size.
+var resizeFD = sync.OnceValue(func() int {
+	fd, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	if err != nil {
+		return -1
+	}
+	resizes := make(chan os.Signal, 1)
+	signal.Notify(resizes, unix.SIGWINCH)
+	go func() {
+		for range resizes {
+			unix.Write(fd, []byte{1, 0, 0, 0, 0, 0, 0, 0})
+		}
+	}()
+	return fd
+})
+
 func (a *app) listKey(v view, watchFD int, shown *menuUpdates) (string, error) {
 	fds := []unix.PollFd{
 		{Fd: int32(a.in.Fd()), Events: unix.POLLIN},
 		{Fd: int32(watchFD), Events: unix.POLLIN},
+		{Fd: int32(resizeFD()), Events: unix.POLLIN},
 	}
-	for v.refresh != nil || v.updates != nil {
+	for {
 		timeout := -1
 		if v.updates != nil && watchFD < 0 {
 			timeout = 5000 // Fall back to an occasional stat if watches are unavailable.
@@ -442,8 +540,13 @@ func (a *app) listKey(v view, watchFD int, shown *menuUpdates) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if fds[2].Revents != 0 {
+			var changes [8]byte
+			unix.Read(int(fds[2].Fd), changes[:])
+			return "redraw", nil
+		}
 		if fds[0].Revents != 0 {
-			break
+			return a.key()
 		}
 		if v.updates == nil || watchFD >= 0 && fds[1].Revents == 0 {
 			continue
@@ -459,7 +562,6 @@ func (a *app) listKey(v view, watchFD int, shown *menuUpdates) (string, error) {
 			return "redraw", nil
 		}
 	}
-	return a.key()
 }
 
 // The selected row turns its plain and bold text cyan; dim details stay dim.
@@ -516,13 +618,25 @@ func (a *app) promptUntil(label, value string, complete func(string) string, don
 	}
 	defer restore()
 	text := []byte(value)
+	pos := len(text)
 	for {
 		columns, _ := a.dimensions()
 		shown := []rune(clean(string(text)))
+		cursor := utf8.RuneCount(text[:pos])
 		if room := max(1, columns-6-textWidth(label)); len(shown) > room {
-			shown = append([]rune("…"), shown[len(shown)-room+1:]...)
+			start := min(len(shown)-room, max(0, cursor-room/2))
+			if start > 0 {
+				shown[start] = '…'
+			}
+			if start+room < len(shown) {
+				shown[start+room-1] = '…'
+			}
+			shown, cursor = shown[start:start+room], cursor-start
 		}
 		fmt.Fprint(a.out, "\r\x1b[J  ", a.style(label+":", "1"), " ", string(shown), "\x1b[?25h")
+		if back := len(shown) - cursor; back > 0 {
+			fmt.Fprintf(a.out, "\x1b[%dD", back)
+		}
 		key, err := a.keyUntil(done)
 		if errors.Is(err, errWoken) {
 			fmt.Fprint(a.out, "\r\x1b[J")
@@ -542,22 +656,35 @@ func (a *app) promptUntil(label, value string, complete func(string) string, don
 		case "escape", "\x03", "\x04":
 			fmt.Fprint(a.out, "\r\n")
 			return "", errCancelled
-		case "\x7f", "\b":
-			if len(text) > 0 {
-				_, size := utf8.DecodeLastRune(text)
-				text = text[:len(text)-size]
+		case "home", "\x01":
+			pos = 0
+		case "end", "\x05":
+			pos = len(text)
+		case "left", "\x7f", "\b":
+			_, size := utf8.DecodeLastRune(text[:pos])
+			if key != "left" {
+				text = slices.Delete(text, pos-size, pos)
+			}
+			pos -= size
+		case "right", "delete":
+			_, size := utf8.DecodeRune(text[pos:])
+			if key == "delete" {
+				text = slices.Delete(text, pos, pos+size)
+			} else {
+				pos += size
 			}
 		case "\x15":
-			text = text[:0]
+			text, pos = text[:0], 0
 		case "\t":
 			if complete != nil {
 				if next := complete(string(text)); len(next) <= 4096 {
-					text = []byte(next)
+					text, pos = []byte(next), len(next)
 				}
 			}
 		default:
 			if len(key) == 1 && key[0] >= 32 && len(text) < 4096 {
-				text = append(text, key[0])
+				text = slices.Insert(text, pos, key[0])
+				pos++
 			}
 		}
 	}

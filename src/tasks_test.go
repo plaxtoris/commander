@@ -349,11 +349,14 @@ func TestTaskListShowsValidTasksAfterAnUnavailableProject(t *testing.T) {
 	}
 	var out bytes.Buffer
 	a.out = &out
-	err := a.command([]string{"--session", a.session.Name, "task", "list"})
-	if err == nil || !strings.Contains(err.Error(), `task "archived": source project is missing`) {
-		t.Fatal("expected a named error for the unavailable task", err)
-	}
-	if !strings.HasPrefix(out.String(), "current  ") {
-		t.Fatalf("missing valid task in %q", out.String())
+	for _, args := range [][]string{{"task"}, {"task", "list"}} {
+		out.Reset()
+		err := a.command(append([]string{"--session", a.session.Name}, args...))
+		if err == nil || !strings.Contains(err.Error(), `task "archived": source project is missing`) {
+			t.Fatal("expected a named error for the unavailable task", err)
+		}
+		if !strings.HasPrefix(out.String(), "current  ") {
+			t.Fatalf("missing valid task in %q", out.String())
+		}
 	}
 }

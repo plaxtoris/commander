@@ -38,6 +38,73 @@ func testApp(t *testing.T) *app {
 	}
 	return a
 }
+
+func TestCommandHelp(t *testing.T) {
+	a := testApp(t)
+	t.Setenv("COMMANDER_SESSION", "missing")
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		a.out = &out
+		if err := a.command(args); err != nil {
+			t.Fatal(args, err)
+		}
+		for _, line := range strings.Split(out.String(), "\n") {
+			if textWidth(line) > 79 {
+				t.Fatalf("help wraps in 80 columns: %q", line)
+			}
+		}
+		return out.String()
+	}
+	index := run("help")
+	if strings.Count(index, "\n") > 23 || index != run("-h") || index != run("--help") {
+		t.Fatal("expected one screen of help", index)
+	}
+	for _, cmd := range commandHelp {
+		name, _, _ := strings.Cut(cmd.usage, " ")
+		topic := run("help", name)
+		if !strings.Contains(index, cmd.usage) || !strings.HasPrefix(topic, "commander "+cmd.usage) ||
+			topic != run(name, "--help") || topic != run(name, "-h") {
+			t.Fatal(name, topic)
+		}
+	}
+	if !strings.Contains(run("session", "new", "--help"), "--accounts") ||
+		!strings.Contains(run("task", "help"), "finish NAME") ||
+		!strings.Contains(run("import", "--help"), "replaces all local sessions") {
+		t.Fatal("missing action details")
+	}
+	if err := a.command([]string{"help", "typo"}); err == nil || !strings.Contains(err.Error(), "commander help") {
+		t.Fatal("unknown topic should point back to the index", err)
+	}
+}
+
+func TestHelpDoesNotRunActionsOrInterceptTools(t *testing.T) {
+	t.Setenv("COMMANDER_SESSION", "")
+	a := testApp(t)
+	s := addSession(t, a, "work")
+	if err := a.command([]string{"session", "rename", s.Name, "--help"}); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := a.readSession(s.ID); err != nil || current.Name != s.Name {
+		t.Fatal("help renamed a session", current, err)
+	}
+	for _, args := range [][]string{{"exec", "git", "--help"}, {"exec", "--account", "alice", "--", "git", "--help"}} {
+		called := false
+		a.run = func(tool string, args []string, _ bool, _ map[string]string) ([]byte, error) {
+			called = tool == "git" && reflect.DeepEqual(args, []string{"--help"})
+			return nil, nil
+		}
+		if err := a.command(args); err != nil || !called {
+			t.Fatal("tool help did not reach git", args, err)
+		}
+	}
+	for _, cmd := range []string{"container id -- git --help", "task finish work -- test -h"} {
+		if _, ok := helpTopic(strings.Fields(cmd)); ok {
+			t.Fatal("intercepted tool arguments", cmd)
+		}
+	}
+}
+
 func mustWrite(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

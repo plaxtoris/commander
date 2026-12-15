@@ -222,7 +222,7 @@ func (a *app) toolsMenu() error {
 		columns, _ := a.dimensions()
 		rows := []row{}
 		for _, s := range items {
-			rows = append(rows, row{pick: true, line: s.line(columns - 6), detail: func(width int) []uiLine {
+			rows = append(rows, row{pick: true, label: s.line, detail: func(width int) []uiLine {
 				message := ""
 				switch s.State {
 				case "failed":
@@ -245,8 +245,10 @@ func (a *app) toolsMenu() error {
 			}})
 		}
 		keys := "[r] check and repair  [esc] back"
-		if columns < 32 {
+		if slices.ContainsFunc(items, step.failed) {
 			keys = "[r] retry  [esc] back"
+		} else if columns < 32 {
+			keys = "[r] check  [esc] back"
 		}
 		busy := slices.ContainsFunc(items, step.active)
 		if busy {

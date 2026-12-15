@@ -27,8 +27,8 @@ chmod +x commander && ./commander
     github         alice
     repositories   acme/*
 
-  [enter] start  [e] edit  [r] rename session  [d] delete  [c] check
-  [t] tools  [x] export  [i] import  [q] quit
+  [enter] start  [n] new  [e] edit  [r] rename session  [d] delete
+  [c] check accounts  [t] tools  [x] export  [i] import  [q] quit
 ```
 
 - **Start.** One agent account opens directly. With several, pick the login
@@ -36,9 +36,11 @@ chmod +x commander && ./commander
   reasoning effort in the agent. Commander remembers your choice for that
   login across sessions and restarts. Exiting returns to Commander.
   Each agent gets a private home that still shows your `~/.ssh` folder.
-- **New session.** Name it, highlight an agent account and press enter to start.
-  Use space to select several agents. Open `accounts & repos` for GitHub
-  logins, organizations and repositories. Codex starts with approvals and sandboxing disabled. Pi trusts project files
+- **New session.** Press `n`, name the session and press enter on an agent
+  account to start. Use space to select several agents. Press `a` to add one.
+  Open `accounts & repos` for GitHub logins, organizations and repositories.
+  With no accounts yet, you can also create an empty session there.
+  Codex starts with approvals and sandboxing disabled. Pi trusts project files
   for the run. Claude uses bypass permissions as a regular user and requests
   auto mode under root, where its CLI rejects bypass permissions.
 - **Edit.** Connect more accounts or change the scope. Choose a GitHub login
@@ -71,8 +73,8 @@ chmod +x commander && ./commander
   and continue. Agents read and change mail and events with
   `commander exec -- google api PATH`, while sending mail, guest invitations
   and calendar sharing stay turned off.
-- **Delete.** Press `d` on a session and confirm. To open a shell, run
-  `commander session shell NAME`.
+- **Delete.** Press `d` on a session and confirm to remove its chats and
+  containers. Project files and connected logins stay.
 - **Export.** Press `x` to save an encrypted `commander.zip` in the Commander
   folder. All sessions and memory start selected. Use space to change the
   selection and enter to save. The archive includes logins for the selected
@@ -118,6 +120,13 @@ The native clients handle authentication. An older archive may contain only
 the Claude account name. An expired or revoked login, a provider check or
 token rotation on another device can require signing in again. Press `l` for
 account issues. Chat history, project trust and device settings stay local.
+
+## Commands
+
+Run `commander help` for the overview or `commander session --help` for
+examples. Each command accepts `--help`. Use `commander session` to list
+sessions and `commander session shell NAME` to open a shell. In a session,
+`commander task` lists its tasks. The explicit `list` forms work too.
 
 Commander supports Linux and WSL on x86_64 and aarch64 (arm64).
 Sessions, Git tasks and local project checks work without Docker. Follow the

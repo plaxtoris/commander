@@ -405,7 +405,10 @@ func (s session) summary(aliases loginNames) string {
 	for _, m := range s.Accounts {
 		if tool := agents[m.Service]; tool != "" {
 			name, _ := aliases.display(m)
-			names = append(names, tool+" · "+name)
+			if !strings.EqualFold(name, tool) {
+				tool += " · " + name
+			}
+			names = append(names, tool)
 		}
 	}
 	if len(names) == 0 {
@@ -423,11 +426,12 @@ func (s session) summary(aliases loginNames) string {
 		if len(names) > 2 {
 			return count(len(s.Accounts), "account")
 		}
+		return strings.Join(names, " · ")
 	}
 	if len(names) > 2 {
 		return names[0] + " +" + strconv.Itoa(len(names)-1)
 	}
-	return strings.Join(names, " · ")
+	return strings.Join(names, ", ")
 }
 
 // Selection flags replace a session's accounts or repositories.
@@ -475,7 +479,7 @@ func (a *app) sessionCommand(args []string) error {
 	}
 	usage := map[string]string{"new": "NAME [--accounts service=user,...] [--repos owner/*,...]", "edit": "NAME [--accounts ...] [--repos ...]", "rename": "NAME NEW", "delete": "NAME", "shell": "NAME"}
 	if usage[args[0]] == "" {
-		return errors.New("session commands: list, new, edit, rename, delete, shell")
+		return fmt.Errorf("unknown session command %q, try commander session --help", args[0])
 	}
 	fixed := map[string]int{"rename": 3, "delete": 2, "shell": 2}[args[0]]
 	if len(args) < 2 || fixed > 0 && len(args) != fixed {
@@ -487,9 +491,7 @@ func (a *app) sessionCommand(args []string) error {
 			return err
 		}
 		if len(args) == 2 && a.terminal() {
-			var err error
-			s.Accounts, s.Repositories, err = a.editSelection(s.Name, nil)
-			if err != nil {
+			if err := a.editSelection(&s, "", false); err != nil {
 				return err
 			}
 		} else if err := a.selectionFlags(&s, args[2:]); err != nil {
@@ -509,8 +511,7 @@ func (a *app) sessionCommand(args []string) error {
 	switch args[0] {
 	case "edit":
 		if len(args) == 2 && a.terminal() {
-			_, _, err = a.editSelection(s.Name, &s)
-			return err
+			return a.editSelection(&s, "", false)
 		}
 		before := s
 		if err = a.selectionFlags(&s, args[2:]); err != nil {
