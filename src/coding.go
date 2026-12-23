@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -584,7 +585,7 @@ func (a *app) codingCommand(m member, cwd, home string, extra []string, config s
 				return nil, fmt.Errorf("invalid token limit for model %q", id)
 			}
 			m.ContextWindow = tokenLimit(m.ContextWindow, override.ContextWindow)
-			m.MaxTokens = tokenLimit(m.MaxTokens, override.MaxTokens)
+			m.MaxTokens = tokenLimit(m.MaxTokens, cmp.Or(override.MaxTokens, m.defaultMaxTokens))
 			if override.Reasoning != nil {
 				m.Reasoning = *override.Reasoning
 			}
@@ -614,7 +615,7 @@ func (a *app) codingCommand(m member, cwd, home string, extra []string, config s
 			endpoint.Key = "local"
 		}
 		env = append(env, "COMMANDER_ENDPOINT_KEY="+endpoint.Key, "COMMANDER_PI_SELECTION="+selectionPath)
-		args = []string{"--approve", "--no-session", "--provider", provider, "--models", provider + "/*", "--append-system-prompt", context}
+		args = []string{"--approve", "--no-session", "--provider", provider, "--models", provider + "/**", "--append-system-prompt", context}
 		requestedModel, requestedThinking := argument(extra, "--model"), argument(extra, "--thinking")
 		if requestedModel == "" {
 			args = append(args, "--model", model)

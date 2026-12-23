@@ -188,6 +188,12 @@ output limit is known. If Pi's context reserve leaves just one token despite
 available space, Commander requests up to half the estimated remaining space.
 The request stays within the model's output limit and any cap you configured.
 
+OpenRouter checks credit against the requested maximum before generating a reply.
+For models with OpenRouter's `top_provider` metadata, Commander defaults to 32,768
+output tokens per request and keeps the model's context window unchanged.
+Set `maxTokens` under `endpointModels` to raise or lower the default within the
+model's limits.
+
 Use `/thinking` to select the effort. Commander reads the model catalog and
 checks the templates of loaded llama.cpp models. If a vLLM model omits its
 reasoning capabilities, Commander sends a single period to `/tokenize` at

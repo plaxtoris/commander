@@ -801,7 +801,8 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 				{"id":"test-model","context_length":"unknown"},
 				{"id":"z-active","owned_by":"llamacpp","context_length":262144,"meta":{"n_ctx":8192},"status":{"args":["--ctx-size","16384","--n-predict","1024"]}},
 				{"id":"z-effort","owned_by":"llamacpp","status":{"value":"loaded"}},
-				{"id":"z-openrouter","supported_parameters":["reasoning","max_tokens"],"context_length":200000,"top_provider":{"context_length":131072,"max_completion_tokens":32768}},
+				{"id":"z-openrouter","supported_parameters":["reasoning","max_tokens"],"context_length":200000,"top_provider":{"context_length":131072,"max_completion_tokens":8192}},
+				{"id":"~google/gemini-neon-latest","supported_parameters":["reasoning","reasoning_effort","max_tokens"],"top_provider":{"context_length":1048576,"max_completion_tokens":943718}},
 				{"id":"z-proxy"}, {"id":"z-vllm","owned_by":"vllm","max_model_len":4096,"max_output_tokens":8192},
 				{"id":"z-preferred"}]}`)
 		case "/tokenize":
@@ -858,6 +859,9 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 	if err != nil || !contains(cmd.Args, "--approve") || !contains(cmd.Args, "--no-session") || argument(cmd.Args, "--provider") != "openai-compatible" || argument(cmd.Args, "--model") != "test-model" || !contains(cmd.Env, "COMMANDER_ENDPOINT_KEY=fixture") || !contains(cmd.Env, "PI_SKIP_VERSION_CHECK=1") {
 		t.Fatal("incorrect pi command", err)
 	}
+	if scope := argument(cmd.Args, "--models"); scope != "openai-compatible/**" {
+		t.Errorf("Pi model scope %q must include model IDs with slashes", scope)
+	}
 	b, err := os.ReadFile(filepath.Join(tmp, "models.json"))
 	if err != nil || bytes.Contains(b, []byte("fixture")) || !bytes.Contains(b, []byte(server.URL)) {
 		t.Fatal("invalid pi profile", err)
@@ -875,11 +879,12 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 		{ID: "z-effort", Name: "z-effort", Reasoning: true,
 			Compat:           object{"maxTokensField": "max_tokens", "supportsStore": false, "supportsDeveloperRole": false, "thinkingTokenBudgetField": "thinking_budget_tokens"},
 			ThinkingLevelMap: object{"off": "none", "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": nil, "max": nil}},
-		{ID: "z-openrouter", Name: "z-openrouter", Reasoning: true, ContextWindow: 131072, MaxTokens: 32768, Compat: object{"maxTokensField": "max_tokens", "thinkingFormat": "openrouter"}},
+		{ID: "z-openrouter", Name: "z-openrouter", Reasoning: true, ContextWindow: 131072, MaxTokens: 8192, Compat: object{"maxTokensField": "max_tokens", "thinkingFormat": "openrouter"}},
 		{ID: "z-preferred", Name: "z-preferred", ContextWindow: 32768, Compat: llamaCompat},
 		{ID: "z-proxy", Name: "z-proxy", Reasoning: true, ContextWindow: 64000, MaxTokens: 8000},
 		{ID: "z-vllm", Name: "z-vllm", ContextWindow: 4096, MaxTokens: 4096, Reasoning: true,
 			ThinkingLevelMap: object{"off": "none", "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": "xhigh", "max": nil}},
+		{ID: "~google/gemini-neon-latest", Name: "~google/gemini-neon-latest", Reasoning: true, ContextWindow: 1048576, MaxTokens: 32768, Compat: object{"maxTokensField": "max_tokens"}},
 	}
 	if got := registry.Providers["openai-compatible"].Models; !reflect.DeepEqual(got, wantModels) {
 		t.Fatalf("discovered models = %+v, want %+v", got, wantModels)
@@ -905,7 +910,11 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 		}
 	}
 	home := t.TempDir()
-	overrides := `{"endpointModels":{"old":{"test-model":{"contextWindow":32000,"maxTokens":8192,"reasoning":true},"z-active":{"maxTokens":2048,"reasoning":false}},"other":{"test-model":{"maxTokens":1}}}}`
+	overrides := `{"endpointModels":{"old":{
+		"test-model":{"contextWindow":32000,"maxTokens":8192,"reasoning":true},
+		"z-active":{"maxTokens":2048,"reasoning":false},
+		"~google/gemini-neon-latest":{"maxTokens":65536}
+	},"other":{"test-model":{"maxTokens":1}}}}`
 	if _, err := a.codingCommand(m, tmp, home, nil, overrides); err != nil {
 		t.Fatal(err)
 	}
@@ -916,6 +925,9 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 	updated := registry.Providers["openai-compatible"].Models
 	if updated[0].ContextWindow != 32000 || updated[0].MaxTokens != 8192 || !updated[0].Reasoning || updated[1].Reasoning || updated[1].MaxTokens != 1024 {
 		t.Fatalf("unexpected model overrides: %+v", updated)
+	}
+	if neon := updated[len(updated)-1]; neon.MaxTokens != 65536 || neon.ContextWindow != 1048576 {
+		t.Fatalf("unexpected OpenRouter override: %+v", neon)
 	}
 	choicePath := filepath.Join(a.root, ".secrets", "coding", m.Service, m.selector(), "selection.json")
 	legacy := filepath.Join(a.root, ".sessions", s.ID, "pi", m.selector()+".json")

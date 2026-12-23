@@ -215,7 +215,8 @@ type endpointModel struct {
 	Compat           object `json:"compat,omitempty"`
 	ThinkingLevelMap object `json:"thinkingLevelMap,omitempty"`
 
-	templateServer string
+	templateServer   string
+	defaultMaxTokens int
 }
 
 // llama.cpp reports the active slot in meta.n_ctx. An unloaded router preset
@@ -262,7 +263,7 @@ func (e endpointLogin) models() (map[string]*endpointModel, error) {
 			Output            int      `json:"max_output_tokens"`
 			SupportsReasoning *bool    `json:"supports_reasoning"`
 			Params            []string `json:"supported_parameters"`
-			Top               struct {
+			Top               *struct {
 				Context int `json:"context_length"`
 				Output  int `json:"max_completion_tokens"`
 			} `json:"top_provider"`
@@ -281,13 +282,16 @@ func (e endpointLogin) models() (map[string]*endpointModel, error) {
 		}
 		m := &endpointModel{ID: row.ID, Name: row.ID, ContextWindow: max(row.Context, 0), MaxTokens: max(row.Output, 0)}
 		m.Reasoning = (row.SupportsReasoning != nil && *row.SupportsReasoning) || contains(row.Params, "reasoning_effort") || contains(row.Params, "reasoning")
-		if row.Top.Context > 0 {
-			m.ContextWindow = row.Top.Context
-		} else if row.MaxModelLen > 0 {
+		if row.MaxModelLen > 0 {
 			m.ContextWindow = row.MaxModelLen
 		}
-		if row.Top.Output > 0 {
-			m.MaxTokens = row.Top.Output
+		if row.Top != nil {
+			// OpenRouter checks credits against the requested output before generation.
+			m.defaultMaxTokens = 32768
+			if row.Top.Context > 0 {
+				m.ContextWindow = row.Top.Context
+			}
+			m.MaxTokens = tokenLimit(m.MaxTokens, row.Top.Output)
 		}
 		if row.Owner == "llamacpp" {
 			m.Compat = object{
