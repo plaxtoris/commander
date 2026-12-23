@@ -955,6 +955,41 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 	}
 }
 
+func TestPiLargeCatalogStartup(t *testing.T) {
+	a := testApp(t)
+	var models []object
+	for i := range 40 {
+		models = append(models, object{"id": fmt.Sprintf("vendor/model%d", i)})
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(encode(object{"data": models}))
+	}))
+	defer server.Close()
+	m := member{Service: "litellm", Account: "test", Key: jsonKey("test")}
+	useSession(t, a, "demo", m)
+	mustWrite(t, filepath.Join(a.root, ".secrets/coding/litellm/test/endpoint.json"), encode(endpointLogin{URL: server.URL + "/v1"}))
+	executableFixture(t, filepath.Join(a.packageDir("node"), "bin/node"), "exit 0")
+	for _, tc := range []struct{ config, want string }{
+		{"", `"header"`},
+		{`{"quietStartup":false}`, "false"},
+		{`{"quietStartup":true}`, "true"},
+	} {
+		home := t.TempDir()
+		cmd, err := a.codingCommand(m, home, home, nil, tc.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings, err := agentSettings(cmd.before)
+		if err != nil || string(settings["quietStartup"]) != tc.want {
+			t.Fatalf("quietStartup = %s, want %s: %v", settings["quietStartup"], tc.want, err)
+		}
+	}
+}
+
 func TestVLLMRequiresDistinctTokenSequences(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

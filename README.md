@@ -194,6 +194,10 @@ output tokens per request and keeps the model's context window unchanged.
 Set `maxTokens` under `endpointModels` to raise or lower the default within the
 model's limits.
 
+With more than 16 models, Pi shows the startup header and skips the full list
+of models and resources. Use `/model` to browse the catalog or set `quietStartup`
+to `false` in Pi settings to show the full list at startup.
+
 Use `/thinking` to select the effort. Commander reads the model catalog and
 checks the templates of loaded llama.cpp models. If a vLLM model omits its
 reasoning capabilities, Commander sends a single period to `/tokenize` at

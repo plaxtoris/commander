@@ -560,6 +560,10 @@ func (a *app) codingCommand(m member, cwd, home string, extra []string, config s
 		if err = installPiTokenSpeed(home, settings); err != nil {
 			return nil, err
 		}
+		// Pi prints every model in scope at startup, even for large catalogs.
+		if len(ids) > 16 && settings["quietStartup"] == nil {
+			settings["quietStartup"] = json.RawMessage(`"header"`)
+		}
 		launch.settings = filepath.Join(home, "settings.json")
 		launch.before = string(encode(settings))
 		if err = atomicWrite(launch.settings, []byte(launch.before), 0600); err != nil {
