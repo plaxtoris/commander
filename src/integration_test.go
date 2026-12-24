@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -157,6 +159,49 @@ func TestIntegrationProjectContainer(t *testing.T) {
 	var status *exec.ExitError
 	if !errors.As(err, &status) || status.ExitCode() != 37 {
 		t.Fatal("project exit status lost", err)
+	}
+}
+
+func TestIntegrationPiLowersRefusedLimit(t *testing.T) {
+	a := integrationApp(t)
+	var limits []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"vendor/costly","top_provider":{"max_completion_tokens":128000}}]}`)
+		case "/v1/chat/completions":
+			var body struct {
+				Limit int `json:"max_completion_tokens"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			limits = append(limits, body.Limit)
+			if body.Limit > 20000 {
+				w.WriteHeader(http.StatusPaymentRequired)
+				fmt.Fprint(w, `{"error":{"code":402,"message":"Add credits, or lower max_tokens or prompt size."}}`)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"fixture reply"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	m := member{Service: "litellm", Account: "pi-fixture", Key: jsonKey("pi-fixture")}
+	mustWrite(t, filepath.Join(a.root, ".secrets/coding/litellm/pi-fixture/endpoint.json"), encode(endpointLogin{URL: server.URL + "/v1"}))
+	s, err := a.newSession("pi fixture", []member{m}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.sessionCommand([]string{"delete", s.Name}) })
+	cmd := exec.Command(filepath.Join(a.root, "commander"), "--session", s.Name, "exec", "--", "pi", "-p", "hi")
+	cmd.Env = a.environment("shell", nil)
+	cmd.Stderr = a.errOut
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "fixture reply" || !slices.Equal(limits, []int{32768, 16384}) {
+		t.Fatalf("Pi reply %q after output limits %v: %v", out, limits, err)
 	}
 }
 

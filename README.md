@@ -192,7 +192,9 @@ OpenRouter checks credit against the requested maximum before generating a reply
 For models with OpenRouter's `top_provider` metadata, Commander defaults to 32,768
 output tokens per request and keeps the model's context window unchanged.
 Set `maxTokens` under `endpointModels` to raise or lower the default within the
-model's limits.
+model's limits. If the remaining credit does not cover the maximum, Pi says so
+and retries up to three times, each time with half the limit. The next prompt
+starts with the full limit again.
 
 With more than 16 models, Pi shows the startup header and skips the full list
 of models and resources. Use `/model` to browse the catalog or set `quietStartup`

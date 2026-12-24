@@ -1058,7 +1058,7 @@ func TestPiSelectionEvents(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "choice.json")
 	mustWrite(t, filepath.Join(dir, "selection.mjs"), piSelectionExtension)
-	mustWrite(t, filepath.Join(dir, "models.json"), []byte(`{"providers":{"openai-compatible":{"models":[{"id":"first"},{"id":"second","contextWindow":4096,"maxTokens":2000},{"id":"manual","maxTokens":512}]}}}`))
+	mustWrite(t, filepath.Join(dir, "models.json"), []byte(`{"providers":{"openai-compatible":{"models":[{"id":"first"},{"id":"second","contextWindow":4096,"maxTokens":2000},{"id":"manual","maxTokens":512},{"id":"costly","maxTokens":32768}]}}}`))
 	const script = `
 import register from "./selection.mjs";
 import { readFileSync } from "node:fs";
@@ -1111,9 +1111,28 @@ usage.tokens = 4096;
 assert.equal(request({ max_completion_tokens: 1 }), undefined);
 usage.tokens = null;
 assert.equal(request({ max_completion_tokens: 1 }), undefined);
+ctx.model.id = "costly";
+handlers.model_select({}, ctx);
+const refuse = errorMessage => handlers.message_end({ message: { ...ctx.model, role: "assistant", model: ctx.model.id, stopReason: "error", errorMessage } }, ctx);
+const credit = '402: {"message":"Add credits, or lower max_tokens or prompt size."}';
+assert.equal(request({ max_completion_tokens: 32768 }), undefined);
+assert.equal(refuse("402: no credit left"), undefined);
+assert.equal(refuse("500: max_tokens"), undefined);
+assert.equal(request({ max_completion_tokens: 32768 }), undefined);
+for (const limit of [16384, 8192, 4096, 2048, 1024]) {
+	assert.match(refuse(credit).message.errorMessage, new RegExp(limit * 2 + " output tokens.*try your request again"));
+	assert.equal(request({ max_completion_tokens: 32768 }).max_completion_tokens, limit);
+	assert.equal(status, "context unknown · output " + limit);
+}
+assert.equal(refuse(credit), undefined);
+assert.equal(request({ max_completion_tokens: 500 }), undefined);
+handlers.before_agent_start({}, ctx);
+assert.equal(request({ max_completion_tokens: 32768 }), undefined);
+assert.equal(status, "context unknown · output 32768");
 ctx.model.provider = "other";
 handlers.model_select({}, ctx);
 assert.equal(status, undefined);
+assert.equal(refuse(credit), undefined);
 assert.equal(request({ max_tokens: 1 }), undefined);`
 	cmd := exec.Command(node, "--input-type=module", "-e", script)
 	cmd.Dir = dir

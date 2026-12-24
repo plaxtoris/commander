@@ -7,7 +7,7 @@ export default function (pi) {
 	const provider = "openai-compatible";
 	const registry = JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "models.json"), "utf8"));
 	const models = new Map(registry.providers[provider].models.map(model => [model.id, model]));
-	let outputLimit;
+	let outputLimit, creditLimit;
 
 	function showLimits(ctx, model, limit) {
 		outputLimit = limit;
@@ -43,13 +43,15 @@ export default function (pi) {
 		save(ctx);
 	});
 	pi.on("thinking_level_select", (_, ctx) => save(ctx));
+	// Credit can be added between prompts.
+	pi.on("before_agent_start", () => { creditLimit = undefined; });
 	pi.on("before_provider_request", ({ payload }, ctx) => {
 		if (ctx.model?.provider !== provider || payload?.model !== ctx.model.id || !Array.isArray(payload.messages)) return;
 		const model = models.get(payload.model);
 		if (!model) return;
 		if (model.maxTokens) {
 			const field = payload.max_completion_tokens != null ? "max_completion_tokens" : "max_tokens";
-			let limit = payload[field];
+			let limit = payload[field] > creditLimit ? creditLimit : payload[field];
 			if (limit === 1 && model.maxTokens > 1) {
 				// Pi reserves at least 4096 tokens. If that exhausted the budget,
 				// leave half the estimated free space for tokenizer differences.
@@ -70,7 +72,15 @@ export default function (pi) {
 		return request;
 	});
 	pi.on("message_end", ({ message }, ctx) => {
-		if (message.role !== "assistant" || message.stopReason !== "length" || message.provider !== provider || message.model !== ctx.model?.id) return;
+		if (message.role !== "assistant" || message.provider !== provider || message.model !== ctx.model?.id) return;
+		// Some endpoints reserve credit for the whole output limit. Halve a
+		// refused limit and let Pi send the request again. Pi only retries
+		// errors with known wording such as "try your request again".
+		if (message.stopReason === "error" && outputLimit >= 2048 && /^402\b.*max_tokens/s.test(message.errorMessage)) {
+			creditLimit = Math.floor(outputLimit / 2);
+			return { message: { ...message, errorMessage: `credit too low for ${outputLimit} output tokens · add credit, pick a cheaper model or try your request again with a lower limit` } };
+		}
+		if (message.stopReason !== "length") return;
 		const used = message.usage?.output;
 		const usage = used > 0 ? ` · ${used} output tokens reported` : "";
 		const action = ctx.model.reasoning && pi.getThinkingLevel() !== "off"
