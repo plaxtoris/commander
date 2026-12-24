@@ -801,8 +801,10 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 				{"id":"test-model","context_length":"unknown"},
 				{"id":"z-active","owned_by":"llamacpp","context_length":262144,"meta":{"n_ctx":8192},"status":{"args":["--ctx-size","16384","--n-predict","1024"]}},
 				{"id":"z-effort","owned_by":"llamacpp","status":{"value":"loaded"}},
-				{"id":"z-openrouter","supported_parameters":["reasoning","max_tokens"],"context_length":200000,"top_provider":{"context_length":131072,"max_completion_tokens":8192}},
-				{"id":"~google/gemini-neon-latest","supported_parameters":["reasoning","reasoning_effort","max_tokens"],"top_provider":{"context_length":1048576,"max_completion_tokens":943718}},
+				{"id":"z-openrouter","supported_parameters":["reasoning","max_tokens"],"reasoning":{"mandatory":true},"context_length":200000,"top_provider":{"context_length":131072,"max_completion_tokens":8192}},
+				{"id":"z-optional","supported_parameters":["reasoning","reasoning_effort"],"reasoning":{"mandatory":false,"supported_efforts":["high","none"]},"endpoints":["/api/v1/batches","/api/v1/chat/completions"]},
+				{"id":"z-optional:batch","endpoints":["/api/v1/batches"]},
+				{"id":"~google/gemini-neon-latest","supported_parameters":["reasoning","reasoning_effort","max_tokens"],"reasoning":{"mandatory":true,"supported_efforts":["max","high","low"]},"top_provider":{"context_length":1048576,"max_completion_tokens":943718}},
 				{"id":"z-proxy"}, {"id":"z-vllm","owned_by":"vllm","max_model_len":4096,"max_output_tokens":8192},
 				{"id":"z-preferred"}]}`)
 		case "/tokenize":
@@ -879,12 +881,16 @@ func TestExistingEndpointRunsInPi(t *testing.T) {
 		{ID: "z-effort", Name: "z-effort", Reasoning: true,
 			Compat:           object{"maxTokensField": "max_tokens", "supportsStore": false, "supportsDeveloperRole": false, "thinkingTokenBudgetField": "thinking_budget_tokens"},
 			ThinkingLevelMap: object{"off": "none", "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": nil, "max": nil}},
-		{ID: "z-openrouter", Name: "z-openrouter", Reasoning: true, ContextWindow: 131072, MaxTokens: 8192, Compat: object{"maxTokensField": "max_tokens", "thinkingFormat": "openrouter"}},
+		{ID: "z-openrouter", Name: "z-openrouter", Reasoning: true, ContextWindow: 131072, MaxTokens: 8192, Compat: object{"maxTokensField": "max_tokens", "thinkingFormat": "openrouter"},
+			ThinkingLevelMap: object{"off": nil}},
+		{ID: "z-optional", Name: "z-optional", Reasoning: true,
+			ThinkingLevelMap: object{"off": "none", "minimal": nil, "low": nil, "medium": nil, "high": "high", "xhigh": nil, "max": nil}},
 		{ID: "z-preferred", Name: "z-preferred", ContextWindow: 32768, Compat: llamaCompat},
 		{ID: "z-proxy", Name: "z-proxy", Reasoning: true, ContextWindow: 64000, MaxTokens: 8000},
 		{ID: "z-vllm", Name: "z-vllm", ContextWindow: 4096, MaxTokens: 4096, Reasoning: true,
 			ThinkingLevelMap: object{"off": "none", "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": "xhigh", "max": nil}},
-		{ID: "~google/gemini-neon-latest", Name: "~google/gemini-neon-latest", Reasoning: true, ContextWindow: 1048576, MaxTokens: 32768, Compat: object{"maxTokensField": "max_tokens"}},
+		{ID: "~google/gemini-neon-latest", Name: "~google/gemini-neon-latest", Reasoning: true, ContextWindow: 1048576, MaxTokens: 32768, Compat: object{"maxTokensField": "max_tokens"},
+			ThinkingLevelMap: object{"off": nil, "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": nil, "max": "max"}},
 	}
 	if got := registry.Providers["openai-compatible"].Models; !reflect.DeepEqual(got, wantModels) {
 		t.Fatalf("discovered models = %+v, want %+v", got, wantModels)

@@ -263,7 +263,12 @@ func (e endpointLogin) models() (map[string]*endpointModel, error) {
 			Output            int      `json:"max_output_tokens"`
 			SupportsReasoning *bool    `json:"supports_reasoning"`
 			Params            []string `json:"supported_parameters"`
-			Top               *struct {
+			Endpoints         []string
+			Reasoning         struct {
+				Mandatory bool
+				Efforts   []string `json:"supported_efforts"`
+			}
+			Top *struct {
 				Context int `json:"context_length"`
 				Output  int `json:"max_completion_tokens"`
 			} `json:"top_provider"`
@@ -278,6 +283,10 @@ func (e endpointLogin) models() (map[string]*endpointModel, error) {
 		// Optional vendor metadata can be absent or malformed on a usable endpoint.
 		_ = json.Unmarshal(entry, &row)
 		if row.ID == "" || !printable(row.ID, 256) || models[row.ID] != nil {
+			continue
+		}
+		// Batch entries share the catalog but cannot answer a chat.
+		if len(row.Endpoints) == 1 && strings.HasSuffix(row.Endpoints[0], "/batches") {
 			continue
 		}
 		m := &endpointModel{ID: row.ID, Name: row.ID, ContextWindow: max(row.Context, 0), MaxTokens: max(row.Output, 0)}
@@ -314,6 +323,13 @@ func (e endpointLogin) models() (map[string]*endpointModel, error) {
 			if contains(row.Params, "reasoning") && !contains(row.Params, "reasoning_effort") {
 				m.Compat["thinkingFormat"] = "openrouter"
 			}
+		}
+		m.setThinkingLevels(row.Reasoning.Efforts)
+		if row.Reasoning.Mandatory {
+			if m.ThinkingLevelMap == nil {
+				m.ThinkingLevelMap = object{}
+			}
+			m.ThinkingLevelMap["off"] = nil
 		}
 		models[m.ID] = m
 	}
